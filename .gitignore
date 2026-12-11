@@ -1,0 +1,22 @@
+# dati e segreti: non vanno mai nel repository
+foodcrew.db
+foodcrew.db-*
+.secret_key
+.vapid.json
+.data/
+*.xlsx
+# contengono password e nomi reali del gruppo: restano in locale
+import_excel.py
+LEGGIMI.md
+
+# pacchetti generati
+foodcrew_online.zip
+deploy_pythonanywhere/
+
+# python / sistema
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.DS_Store
+Thumbs.db
