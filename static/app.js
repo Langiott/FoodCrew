@@ -874,8 +874,9 @@ function settingsModal(tab = "members") {
       $("#al", sb).onclick = async () => { if (confirm("Uscire dal gruppo?")) { await api(`/g/${S.gid}/leave`, "POST"); close(); await refreshMe(); S.gid = null; S.G = null; location.hash = "#/"; } };
     }
   };
-  $$(".side button", el).forEach(b => b.onclick = () => show(b.dataset.k));
-  show(tab);
+  const safeShow = k => show(k).catch(x => { $("#sb", el).innerHTML = `<div class="empty">Impossibile caricare i dati: ${esc(x.message)}.<br>Controlla che il server FoodCrew sia acceso e ricarica la pagina.</div>`; });
+  $$(".side button", el).forEach(b => b.onclick = () => safeShow(b.dataset.k));
+  safeShow(tab);
 }
 
 /* ---------------- guest page ---------------- */

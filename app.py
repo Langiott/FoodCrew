@@ -261,13 +261,13 @@ def geocoder_loop():
                 else:
                     c.execute("UPDATE restaurants SET geo_done=1 WHERE id=?", (t["id"],))
                 c.commit()
-            c.close()
             itodo = c.execute("""SELECT id,name,city,maps_url,tripadvisor FROM restaurants WHERE COALESCE(img_done,0)=0 LIMIT 5""").fetchall()
             for t in itodo:
                 img = find_image(t["maps_url"], t["tripadvisor"], t["name"], t["city"])
                 c.execute("UPDATE restaurants SET image=COALESCE(?,image),img_done=1 WHERE id=?", (img, t["id"]))
                 c.commit()
                 time.sleep(1)
+            c.close()
             if not todo and not gtodo and not itodo:
                 time.sleep(10)
         except Exception as e:
