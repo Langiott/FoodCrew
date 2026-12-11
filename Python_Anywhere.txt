@@ -1,5 +1,29 @@
 FOODCREW_DA_CARICARE.zip, con la versione attuale dell'app: programma, grafica e database con i ristoranti e i voti. Non ho toccato i file che c'erano già.
 
+L'idea: adesso la tua app gira solo sul tuo PC. Per "ufficializzarla", cioè per farla usare agli amici dal telefono anche a PC spento, bisogna copiarla su un sito gratuito che si chiama PythonAnywhere. È un computer su internet sempre acceso che fa girare la tua app al posto tuo.
+
+Cosa devi fare, in pratica:
+
+Entri su pythonanywhere.com con il tuo account. Se non ce l'hai, lo crei gratis.
+Carichi i file dell'app: trascini lì i file del tuo progetto, un po' come caricare foto su Google Drive.
+Premi il pulsante verde "Reload": così il sito riparte con la versione nuova.
+Fatto: il gruppo apre il link https://tuonome.pythonanywhere.com e vede le modifiche.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 Ci vogliono circa 10 minuti. Segui i passi in ordine:
 
 1. Crea l'account (gratis)
