@@ -1,0 +1,36 @@
+FOODCREW_DA_CARICARE.zip, con la versione attuale dell'app: programma, grafica e database con i ristoranti e i voti. Non ho toccato i file che c'erano già.
+
+Ci vogliono circa 10 minuti. Segui i passi in ordine:
+
+1. Crea l'account (gratis)
+Vai su https://www.pythonanywhere.com e premi Pricing & signup, poi Create a Beginner account.
+Scegli bene lo username, perché diventa l'indirizzo del sito: con foodcrew l'app sarà su foodcrew.pythonanywhere.com.
+2. Carica il pacchetto
+In alto premi Files.
+Premi Upload a file e scegli FOODCREW_DA_CARICARE.zip dal Desktop.
+3. Scompatta e installa (copia e incolla)
+In alto premi Consoles, poi Bash. Si apre una schermata nera.
+Incolla questa riga e premi Invio:
+
+unzip FOODCREW_DA_CARICARE.zip && pip install --user -r foodcrew/requirements.txt
+Aspetta che finisca, di solito meno di un minuto.
+4. Crea il sito
+In alto premi Web, poi Add a new web app, poi Next.
+Scegli Manual configuration (non "Flask"), poi Python 3.10 o superiore, poi Next.
+5. Collega l'app al sito
+Nella stessa pagina cerca WSGI configuration file e cliccaci sopra.
+Cancella tutto quello che c'è e incolla questo testo, mettendo il tuo username al posto di TUONOME:
+
+import os, sys
+path = "/home/TUONOME/foodcrew"
+if path not in sys.path:
+    sys.path.insert(0, path)
+os.environ["FOODCREW_NO_GEOCODER"] = "1"
+from app import app as application
+Premi Save.
+6. Accendi
+Torna su Web e premi il pulsante verde Reload.
+Apri https://TUONOME.pythonanywhere.com: è online! 🎉 Mandi il link al gruppo e lo usano dal telefono.
+Una cosa da ricordare: ogni 3 mesi ti arriva una mail da PythonAnywhere. Basta entrare nella pagina Web e premere "Run until 3 months from today", sempre gratis.
+
+Se ti blocchi a un passo, dimmi il numero e cosa vedi sullo schermo, anche con uno screenshot, e ti aiuto da lì.
