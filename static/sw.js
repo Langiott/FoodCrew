@@ -10,8 +10,8 @@ self.addEventListener("push", e => {
   try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data && e.data.text() }; }
   e.waitUntil(self.registration.showNotification(d.title || "FoodCrew", {
     body: d.body || "",
-    icon: "/static/icon-192.png",
-    badge: "/static/icon-192.png",
+    icon: "/static/foodcrew-192.png",
+    badge: "/static/foodcrew.svg",
     tag: d.tag || undefined,
     renotify: !!d.tag,
     data: { url: d.url || "/" },

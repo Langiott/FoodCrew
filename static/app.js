@@ -8,7 +8,6 @@ const avg = a => { const v = a.filter(x => x != null); return v.length ? v.reduc
 const euros = p => p == null ? "–" : "€".repeat(Math.floor(p)) + (p % 1 ? "½" : "");
 
 const I = {
-  fork:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 3v7a2 2 0 0 0 4 0V3M7 3v18M17 21V3c-2 1-3 4-3 7s1 4 3 4"/></svg>',
   pin:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>',
   trend:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>',
   vote:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 12l3 3 5-6"/></svg>',
@@ -23,8 +22,155 @@ const I = {
 };
 const starSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="' + I.starP + '"/></svg>';
 const euroSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor"/><text x="12" y="17" text-anchor="middle" font-size="14" font-weight="700" fill="#fff" font-family="DM Sans,Arial">€</text></svg>';
-const TYPES = [["carne","Carne"],["pesce","Pesce"],["burger","Burger"],["pizza","Pizza"],["misto","Misto"],["altro","Altro"]];
-const typeLabel = t => (TYPES.find(x => x[0] === t) || [, "Altro"])[1];
+const TYPES = [["carne","Carne"],["pesce","Pesce"],["pizza","Pizza"],["burger","Burger"],["sushi","Sushi"],["etnico","Etnico"],["altro","Altro"]];
+const tagsOf = r => (r?.tags ?? r?.type ?? "").split(",").filter(Boolean);
+const typeLabel = t => t.charAt(0).toUpperCase() + t.slice(1);
+function cuisines() {
+  const defaults = TYPES.map(([k]) => k).filter(k => !S.G.hidden_cuisines?.includes(k));
+  const keys = new Set([...defaults, ...(S.G.cuisine_catalog || []), ...S.G.restaurants.flatMap(tagsOf)]);
+  return [...keys].map(k => [k, typeLabel(k)]);
+}
+function floatingPicker(button, panel, anchor = button, onOpen) {
+  panel.classList.add("picker-panel");
+  button.setAttribute("aria-controls", panel.id);
+  button.setAttribute("aria-expanded", "false");
+  button.onclick = function open() {
+    const listeners = new AbortController();
+    const opts = { signal: listeners.signal };
+    function close() {
+      listeners.abort();
+      panel.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      button.onclick = open;
+    }
+    function position() {
+      const rect = anchor.getBoundingClientRect();
+      const view = window.visualViewport;
+      const top = view?.offsetTop || 0;
+      const bottom = top + (view?.height || innerHeight);
+      const below = bottom - rect.bottom - 14, above = rect.top - top - 14;
+      panel.style.width = rect.width + "px";
+      panel.style.left = rect.left + "px";
+      const desired = Math.min(240, panel.scrollHeight + 2);
+      const up = below < desired && above > below;
+      panel.style.maxHeight = Math.max(0, Math.min(240, up ? above : below)) + "px";
+      panel.style.top = (up ? rect.top - panel.offsetHeight - 6 : rect.bottom + 6) + "px";
+    }
+    button.onclick = close;
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    onOpen?.();
+    position();
+    document.addEventListener("click", e => {
+      if (!button.contains(e.target) && !panel.contains(e.target)) close();
+    }, { ...opts, capture: true });
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      close();
+      button.focus({ preventScroll: true });
+    }, { ...opts, capture: true });
+    document.addEventListener("scroll", e => {
+      if (!panel.contains(e.target)) position();
+    }, { ...opts, capture: true });
+    window.addEventListener("resize", position, opts);
+    window.visualViewport?.addEventListener("resize", position, opts);
+    window.visualViewport?.addEventListener("scroll", position, opts);
+    window.addEventListener("hashchange", close, opts);
+  };
+}
+function tagPicker(box, initial = []) {
+  const chosen = new Set(initial), options = new Set(cuisines().map(([k]) => k));
+  box.classList.add("tag-picker");
+  box.innerHTML = `<button type="button" class="inp tag-toggle" aria-expanded="false" aria-controls="${box.id}-options"></button>
+    <input class="inp" maxlength="32" placeholder="Nome tag" aria-label="Nome nuovo tag">
+    <button type="button" class="btn ghost tag-add">+ Nuovo tag</button>
+    <div class="tag-options" id="${box.id}-options" hidden></div>`;
+  const chips = $(".tag-options", box), input = $("input", box), toggle = $(".tag-toggle", box);
+  function updateCount() {
+    toggle.textContent = `Tag (${chosen.size})`;
+    toggle.title = [...chosen].map(typeLabel).join(", ") || "Nessun tag selezionato";
+  }
+  floatingPicker(toggle, chips, box);
+  function draw() {
+    updateCount();
+    chips.replaceChildren();
+    if (!options.size) chips.textContent = "Nessun tag disponibile";
+    for (const k of options) {
+      const chip = document.createElement("div");
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = chosen.has(k);
+      check.onchange = () => {
+        check.checked ? chosen.add(k) : chosen.delete(k);
+        updateCount();
+      };
+      label.append(check, typeLabel(k));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = "Elimina tag " + typeLabel(k);
+      remove.setAttribute("aria-label", remove.title);
+      remove.onclick = () => { toggle.click(); confirmRemoval(k); };
+      chip.append(label, remove);
+      chips.append(chip);
+    }
+  }
+  function confirmRemoval(k) {
+    const group = S.G, gid = S.gid;
+    const affected = group.restaurants.filter(r => tagsOf(r).includes(k));
+    const count = affected.length;
+    const saved = cuisines().some(([key]) => key === k);
+    const message = saved
+      ? `Il tag verrà eliminato dal gruppo <b>${esc(group.group.name)}</b>${count ? " e rimosso da " + count + (count === 1 ? " ristorante" : " ristoranti") : ""}.`
+      : "Il tag verrà rimosso da questo modulo.";
+    const dialog = modal(`<h3>Eliminare “${esc(typeLabel(k))}”?</h3>
+      <p class="sub">${message}</p><div class="msg err" role="alert"></div>
+      <div class="row"><button class="btn ghost">Annulla</button><button class="btn danger">Elimina</button></div>`, "small");
+    const cancel = $(".ghost", dialog.el), confirm = $(".danger", dialog.el);
+    cancel.onclick = dialog.close;
+    cancel.focus();
+    confirm.onclick = async () => {
+      confirm.disabled = true;
+      try {
+        if (saved) {
+          await api(`/g/${gid}/cuisines`, "DELETE", { tag: k, count });
+          group.hidden_cuisines = [...(group.hidden_cuisines || []), k];
+          group.cuisine_catalog = (group.cuisine_catalog || []).filter(t => t !== k);
+          for (const r of affected) {
+            const remaining = tagsOf(r).filter(t => t !== k);
+            r.tags = remaining.join(",");
+            r.type = remaining[0] || "";
+          }
+          if (S.G === group) {
+            if (S.ftype === k) S.ftype = "";
+            render();
+          }
+        }
+        options.delete(k);
+        chosen.delete(k);
+        draw();
+        dialog.close();
+      } catch (e) {
+        $(".err", dialog.el).textContent = e.message;
+        confirm.disabled = false;
+      }
+    };
+  }
+  function add() {
+    const k = input.value.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!k) return;
+    if (!/^[\p{L}\p{N}_ '&+/-]+$/u.test(k)) throw new Error("Tag non valido");
+    options.add(k); chosen.add(k); input.value = ""; draw();
+  }
+  const addButton = $(".tag-add", box);
+  addButton.onclick = () => { try { add(); } catch (e) { toast(e.message); } };
+  input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addButton.click(); } };
+  draw();
+  return () => { add(); return [...chosen]; };
+}
+const typeLabels = r => tagsOf(r).map(typeLabel).join(" · ") || "Senza tag";
 
 /* ---------------- api ---------------- */
 async function api(path, method = "GET", data) {
@@ -37,7 +183,7 @@ function toast(t) { const d = document.createElement("div"); d.className = "toas
 async function copy(text) { try { await navigator.clipboard.writeText(text); } catch { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); } toast("Link copiato"); }
 
 /* ---------------- state ---------------- */
-const LOGO = () => `${I.fork}<b>FOOD<span>CREW</span></b>`;
+const LOGO = () => `<img src="/static/foodcrew.svg" width="34" height="34" alt=""><b>FOOD<span>CREW</span></b>`;
 const S = { me: null, groups: [], gid: null, G: null, view: "map", map: null, q: "", ftype: "", fvis: "all", rsort: "experience", actR: "" };
 
 function tileHTML(r) {
@@ -76,7 +222,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") { const o = 
 async function route() {
   const m = location.hash.match(/^#\/g\/(\d+)\/?(\w+)?/);
   if (!m) {
-    if (S.groups.length === 1 && !location.hash) { location.hash = `#/g/${S.groups[0].id}/map`; return; }
+    if (S.groups.length === 1 && !S.me.invitations?.length && !location.hash) { location.hash = `#/g/${S.groups[0].id}/map`; return; }
     return groupsPage();
   }
   const gid = +m[1]; S.view = m[2] || "map";
@@ -94,7 +240,10 @@ function authPage(note = "") {
       ${note ? `<p class="msg">${note}</p>` : ""}
       <form id="af">
         <label class="f">Nome utente <span class="lr hidden">o numero di telefono</span></label>
-        <input class="inp" name="name" autocomplete="username" required>
+        <div class="login-name">
+          <input class="inp" name="name" autocomplete="username" role="combobox" aria-label="Nome utente" aria-autocomplete="list" aria-controls="loginNames" aria-expanded="false" required>
+          <div id="loginNames" role="listbox" hidden></div>
+        </div>
         <div class="regonly hidden"><label class="f">Telefono (facoltativo)</label><input class="inp" name="phone" inputmode="tel"></div>
         <label class="f">Password</label><input class="inp" type="password" name="password" autocomplete="current-password" required>
         <div class="msg err" id="ae"></div>
@@ -102,7 +251,56 @@ function authPage(note = "") {
       </form>
     </div></div></div>`;
   let mode = "login";
+  const username = $("#af [name=name]"), menu = $("#loginNames");
+  let timer, active = -1, version = 0;
+  function hideNames() {
+    clearTimeout(timer);
+    version++;
+    active = -1;
+    menu.hidden = true;
+    username.setAttribute("aria-expanded", "false");
+    username.removeAttribute("aria-activedescendant");
+  }
+  function chooseName(option) {
+    username.value = option.textContent;
+    hideNames();
+    $("#af [name=password]").focus();
+  }
+  username.oninput = () => {
+    hideNames();
+    const prefix = username.value.trim(), request = version;
+    if (mode !== "login" || prefix.length < 3 || !/\p{L}/u.test(prefix)) return;
+    timer = setTimeout(async () => {
+      try {
+        const { names } = await api("/login/suggestions", "POST", { prefix });
+        if (request !== version || !names.length || document.activeElement !== username) return;
+        menu.innerHTML = names.map((name, i) => `<div id="loginName${i}" role="option" aria-selected="false">${esc(name)}</div>`).join("");
+        menu.hidden = false;
+        username.setAttribute("aria-expanded", "true");
+      } catch { /* Il login resta disponibile anche senza suggerimenti. */ }
+    }, 160);
+  };
+  menu.onmousedown = e => e.preventDefault();
+  menu.onclick = e => { if (e.target.matches('[role="option"]')) chooseName(e.target); };
+  username.onblur = hideNames;
+  username.onkeydown = e => {
+    if (menu.hidden || e.isComposing) return;
+    const items = [...menu.children];
+    if (e.key === "Escape") hideNames();
+    else if (e.key === "Enter" && active >= 0) {
+      e.preventDefault();
+      chooseName(items[active]);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      active = active < 0 && step < 0 ? items.length - 1 : (active + step + items.length) % items.length;
+      items.forEach((item, i) => item.setAttribute("aria-selected", i === active));
+      username.setAttribute("aria-activedescendant", items[active].id);
+      items[active].scrollIntoView({ block: "nearest" });
+    }
+  };
   $$(".tabs button").forEach(b => b.onclick = () => {
+    hideNames();
     mode = b.dataset.t; $$(".tabs button").forEach(x => x.classList.toggle("on", x === b));
     $(".regonly").classList.toggle("hidden", mode !== "reg"); $("#af .btn").textContent = mode === "reg" ? "Crea account" : "Accedi";
   });
@@ -129,10 +327,18 @@ async function joinPage(code) {
 }
 async function refreshMe() { const r = await api("/me"); S.me = r.user; S.groups = r.groups || []; }
 
+function invitationLinks() {
+  const invitations = S.me.invitations || [];
+  if (!invitations.length) return "";
+  return `<div class="dh">Inviti al voto</div>${invitations.map(g =>
+    `<a class="di ritem" href="#/g/${g.id}/polls"><b>${esc(g.name)}</b><span class="tag">Votazioni in corso (${g.total})</span></a>`).join("")}`;
+}
+
 function groupsPage() {
   $("#app").innerHTML = `<div class="center"><div class="auth" style="max-width:560px">
     <div class="logo">${LOGO()}</div>
     <div class="card"><h2>Ciao ${esc(S.me.name)}</h2><p class="sub">Scegli un gruppo, creane uno nuovo o unisciti a uno esistente.</p>
+      ${invitationLinks()}
       <div class="glist">${S.groups.map(g => `<a class="ritem" href="#/g/${g.id}/map" style="text-decoration:none;color:inherit">
         <div class="tile">${esc(initial(g.name))}</div><div class="rbody"><div class="rname">${esc(g.name)}</div>
         <div class="rmeta">${esc(g.city || "")} · ${g.members} membri ${g.role === "admin" ? '<span class="tag o">admin</span>' : ""}</div></div></a>`).join("") || '<div class="empty">Non fai ancora parte di nessun gruppo.</div>'}</div>
@@ -164,18 +370,20 @@ function pendingPolls() {
 function render() {
   if (S.map) { S.map.remove(); S.map = null; }
   const nav = [["map", "Mappa", I.pin], ["rank", "Classifica", I.trend], ["polls", "Votazioni", I.vote], ["activity", "Attività", I.users]];
-  const pend = pendingPolls().length;
   $("#app").innerHTML = `<header>
     <a class="logo" href="#/g/${S.gid}/map">${LOGO()}</a>
     <nav>${nav.map(([k, l, ic]) => `<a href="#/g/${S.gid}/${k}" class="${S.view === k ? "active" : ""}">${ic}${l}${k === "polls" && S.G.polls.some(p => p.open) ? ` <span class="tag o">${S.G.polls.filter(p => p.open).length}</span>` : ""}</a>`).join("")}</nav>
     <div class="hright">
-      ${isGuest() ? "" : `<button class="btn" id="newbtn">${I.plus}<span class="lbl">${isAdmin() ? "Nuova votazione" : "Aggiungi locale"}</span></button>`}
-      <button class="iconbtn" id="bell" title="Notifiche">${I.bell}${pend ? `<span class="badge">${pend}</span>` : ""}</button>
+      ${isAdmin() ? `<button class="btn" id="newbtn" aria-label="Nuova votazione">${I.vote}<span class="lbl">Nuova votazione</span></button>` : ""}
+      ${isGuest() ? "" : `<button class="btn ghost" id="addrest" aria-label="Aggiungi ristorante">${I.plus}<span class="lbl">Aggiungi ristorante</span></button>`}
+      <button class="iconbtn" id="bell" title="Notifiche"></button>
       <button class="iconbtn" id="gear" title="Impostazioni">${I.gear}</button>
       <button class="iconbtn" id="logout" title="Esci">${I.out}</button>
       <button class="avatar${S.me.avatar ? " ph" : ""}" id="av" title="${esc(S.me.name)}" ${S.me.avatar ? `style="background-image:url('${S.me.avatar}')"` : ""}>${S.me.avatar ? "" : esc(initial(S.me.name))}</button>
     </div></header><main id="main"></main>`;
   $("#newbtn") && ($("#newbtn").onclick = () => newModal());
+  $("#addrest") && ($("#addrest").onclick = () => newModal(null, true));
+  updateBell();
   $("#bell").onclick = e => bellMenu(e);
   $("#gear").onclick = () => settingsModal();
   $("#logout").onclick = logout;
@@ -191,16 +399,81 @@ function dropdown(html, anchor) {
 }
 function closeDropdown() { $("#dd")?.remove(); }
 
+function closedPolls() {
+  return S.G.polls.filter(p => !p.open).sort((a,b) => b.closes_at.localeCompare(a.closes_at) || b.id - a.id);
+}
+function seenKey() { return `fc:seen:${S.G.me.id}:${S.gid}`; }
+function resultId(p) { return p.closes_at + "/" + p.id; }
+function updateBell(read = false) {
+  const bell = $("#bell"), closed = closedPolls();
+  if (!bell) return;
+  let unread = 0;
+  if (closed.length) {
+    try {
+      const key = seenKey(), last = localStorage.getItem(key);
+      if (read || !last) localStorage.setItem(key, resultId(closed[0]));
+      else {
+        const pos = closed.findIndex(p => resultId(p) === last);
+        unread = pos < 0 ? closed.filter(p => p.closes_at > last.split("/")[0]).length : pos;
+      }
+    } catch { /* Il browser può bloccare la memoria locale. */ }
+  }
+  const count = pendingPolls().length + unread;
+  bell.innerHTML = I.bell + (count ? `<span class="badge">${count}</span>` : "");
+  bell.setAttribute("aria-label", count ? `Notifiche (${count})` : "Notifiche");
+}
 function bellMenu(e) {
   e.stopPropagation();
-  const pend = pendingPolls(), by = aggregates();
-  const recent = S.G.votes.slice(0, 6);
-  const d = dropdown(`<div class="dh">Da votare</div>${pend.map(p => `<div class="di" data-p="${p.id}"><div class="tile" style="width:38px;height:38px;font-size:18px">${esc(initial(by[p.restaurant_id]?.name))}</div><div><b>${esc(by[p.restaurant_id]?.name)}</b><div class="countdown">${missing(p)}</div></div></div>`).join("") || '<div class="di muted">Nessuna votazione in attesa 🎉</div>'}`);
+  const pend = pendingPolls(), by = aggregates(), closed = closedPolls();
+  const voted = S.G.polls.filter(p => p.open && p.invited.includes(S.G.me.id) && !pend.includes(p));
+  const results = closed.map(p => {
+    const votes = S.G.votes.filter(v => v.poll_id === p.id);
+    const score = votes.length ? `★ ${fmt(avg(votes.map(v => v.experience)))} · ${votes.length} ${votes.length === 1 ? "voto" : "voti"}` : "Nessun voto";
+    return `<button class="di" data-r="${p.restaurant_id}">${tileHTML(by[p.restaurant_id])}<span><b>${esc(by[p.restaurant_id].name)}</b><span class="hint">${score}</span></span></button>`;
+  });
+  const d = dropdown(`<div class="dh">Notifiche</div>
+    <button class="di" id="managePush">${I.bell}<b>Gestisci notifiche sul dispositivo</b></button>
+    <div class="dh">In corso · Da votare (${pend.length})</div>
+    ${pend.map(p => `<button class="di" data-p="${p.id}">${tileHTML(by[p.restaurant_id])}<span class="pinfo"><b>${esc(by[p.restaurant_id].name)}</b><span class="hint">${missing(p)}</span></span><span class="btn sm">Vota</span></button>`).join("") || '<div class="di muted">Nessun invito in attesa</div>'}
+    ${voted.length ? `<div class="dh">In corso · Hai votato (${voted.length})</div>` : ""}
+    ${voted.map(p => `<button class="di" data-p="${p.id}">${tileHTML(by[p.restaurant_id])}<span><b>${esc(by[p.restaurant_id].name)}</b><span class="hint">${missing(p)} · Modifica voto</span></span></button>`).join("")}
+    ${closed.length ? `<div class="dh">Votazioni concluse (${closed.length})</div>${results.join("")}` : ""}`);
+  d.classList.add("notifications");
+  updateBell(true);
+  $("#managePush", d).onclick = () => {
+    const { el } = modal('<h3>Notifiche</h3><div id="devicePush"></div>');
+    pushPanel($("#devicePush", el));
+  };
   $$("[data-p]", d).forEach(x => x.onclick = () => voteModal(S.G.polls.find(p => p.id == x.dataset.p)));
   $$("[data-r]", d).forEach(x => x.onclick = () => restaurantModal(+x.dataset.r));
 }
+let checkingNotifications = false;
+async function checkNotifications() {
+  if (checkingNotifications || document.hidden || !S.G || !$("#bell") || $("#dd") || $(".overlay")) return;
+  const previous = S.G, gid = S.gid;
+  checkingNotifications = true;
+  try {
+    const next = await api(`/g/${gid}`);
+    if (previous !== S.G || gid !== S.gid || next.me.id !== previous.me.id || $("#dd") || $(".overlay") || !$("#bell")) return;
+    if (JSON.stringify(next.polls) !== JSON.stringify(previous.polls) || JSON.stringify(next.votes) !== JSON.stringify(previous.votes)) {
+      S.G = next;
+      if (S.view === "polls" || S.view === "rank") render();
+      else updateBell();
+    }
+  } catch { /* Riprova al prossimo aggiornamento. */ }
+  finally { checkingNotifications = false; }
+}
+setInterval(checkNotifications, 30000);
+document.addEventListener("visibilitychange", checkNotifications);
 /* ---------------- notifiche push (app installata) ---------------- */
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+const worker = "serviceWorker" in navigator
+  ? navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready).catch(() => null)
+  : null;
+async function deviceWorker() {
+  const reg = await Promise.race([worker, new Promise(resolve => setTimeout(() => resolve(null), 8000))]);
+  if (!reg) throw new Error("Impossibile avviare le notifiche su questo dispositivo. Ricarica la pagina.");
+  return reg;
+}
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -209,41 +482,51 @@ function b64ToBytes(b64) {
   return Uint8Array.from(s, c => c.charCodeAt(0));
 }
 async function pushState() {
+  if (!window.isSecureContext) return "insecure";
   if (!pushSupported()) return isIOS() && !isStandalone() ? "ios-install" : "unsupported";
   if (Notification.permission === "denied") return "denied";
-  const reg = await navigator.serviceWorker.ready;
-  return (await reg.pushManager.getSubscription()) ? "on" : "off";
+  const reg = await deviceWorker();
+  const sub = await reg.pushManager.getSubscription();
+  return sub && (await api("/push/status", "POST", { endpoint: sub.endpoint })).active ? "on" : "off";
 }
 async function enablePush() {
   if (!pushSupported()) throw new Error(isIOS() ? "Su iPhone prima installa l'app: Condividi → Aggiungi a schermata Home, poi aprila dall'icona" : "Questo browser non supporta le notifiche");
   const perm = await Notification.requestPermission();
   if (perm !== "granted") throw new Error("Notifiche non autorizzate: abilitale dalle impostazioni del telefono/browser");
-  const reg = await navigator.serviceWorker.ready;
+  const reg = await deviceWorker();
   const { key } = await api("/push/key");
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
   await api("/push/subscribe", "POST", sub.toJSON());
 }
 async function disablePush() {
-  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  const reg = await deviceWorker(), sub = await reg.pushManager.getSubscription();
   if (sub) { await api("/push/unsubscribe", "POST", { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
 }
 async function pushPanel(box) {
-  const st = await pushState();
+  box.textContent = "Verifica delle notifiche…";
+  let st;
+  try { st = await pushState(); }
+  catch (e) { box.textContent = e.message; return; }
   const txt = {
     on: "✅ Attive su questo dispositivo. Riceverai un avviso quando ti invitano a votare e quando una votazione si chiude.",
-    off: "Ricevi una notifica sul telefono quando ti invitano a votare, anche ad app chiusa.",
+    off: "Ricevi un avviso su questo dispositivo per gli inviti al voto e i risultati, anche ad app chiusa.",
     denied: "⛔ Le notifiche sono bloccate. Riabilitale dalle impostazioni del browser/telefono per questo sito, poi riprova.",
     "ios-install": "Su iPhone: tocca Condividi → <b>Aggiungi a schermata Home</b>, apri FoodCrew dall'icona e torna qui per attivarle.",
+    insecure: "Per le notifiche usa HTTPS oppure localhost sul computer che ospita FoodCrew.",
     unsupported: "Questo browser non supporta le notifiche. Su Android usa Chrome, su iPhone installa l'app sulla schermata Home.",
   }[st];
-  box.innerHTML = `<label class="f">Notifiche sul telefono</label><p class="sub" style="margin:4px 0 10px">${txt}</p>
+  box.innerHTML = `<label class="f">Notifiche sul dispositivo</label><p class="sub" style="margin:4px 0 10px">${txt}</p>
     <div class="row" style="gap:8px">${st === "off" ? '<button class="btn" id="pon">🔔 Attiva notifiche</button>' : ""}
     ${st === "on" ? '<button class="btn ghost" id="ptest">Invia notifica di prova</button><button class="btn ghost" id="poff">Disattiva</button>' : ""}</div>`;
   const act = (id, fn) => $(id, box) && ($(id, box).onclick = async () => { try { await fn(); } catch (x) { toast(x.message); } pushPanel(box); });
   act("#pon", async () => { await enablePush(); toast("Notifiche attivate"); });
   act("#poff", async () => { await disablePush(); toast("Notifiche disattivate"); });
-  act("#ptest", async () => { await api("/push/test", "POST"); toast("Notifica di prova inviata"); });
+  act("#ptest", async () => {
+    const sub = await (await deviceWorker()).pushManager.getSubscription();
+    await api("/push/test", "POST", { endpoint: sub?.endpoint });
+    toast("Prova accettata dal servizio di notifiche");
+  });
 }
 
 function avatarHTML(name, url, cls = "sm") {
@@ -279,9 +562,10 @@ function groupMenu(e) {
   const d = dropdown(`<div class="profile">
       <span class="avatar xl${S.me.avatar ? " ph" : ""}" ${S.me.avatar ? `style="background-image:url('${S.me.avatar}')"` : ""}>${S.me.avatar ? "" : esc(initial(S.me.name))}</span>
       <div class="pinfo"><div class="pname">${esc(S.me.name)}</div>
-        ${cur ? `<div class="pgroup">${esc(cur.name)} · ${roleTag(cur.role)}</div>` : ""}
+        ${cur ? `<div class="pgroup">${esc(cur.name)}${S.me.super_admin ? "" : " · " + roleTag(cur.role)}</div>` : ""}
         <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm ghost" id="pchg">${S.me.avatar ? "Cambia foto" : "Aggiungi foto"}</button>${S.me.avatar ? '<button class="btn sm ghost" id="pdel">Rimuovi</button>' : ""}</div></div></div>
     <div class="di" id="pnot">${I.bell}<div><b>Notifiche sul telefono</b><div class="hint">Attiva o prova le notifiche</div></div></div>
+    ${invitationLinks()}
     <div class="dh">I tuoi gruppi</div>${S.groups.map(g => `<a class="di" href="#/g/${g.id}/map" style="text-decoration:none;color:inherit"><span class="avatar sm">${esc(initial(g.name))}</span><div><b>${esc(g.name)}</b> ${g.id === S.gid ? '<span class="tag">attivo</span>' : ""}<div class="hint">${esc(g.city || "")}</div></div></a>`).join("")}`);
   $$("a[href^='#/']", d).forEach(a => a.addEventListener("click", () => { if (a.getAttribute("href") === "#/") { S.gid = null; } }));
   const change = async ev => { ev.stopPropagation(); const data = await pickPhoto(); if (data) { closeDropdown(); setAvatar(data); } };
@@ -293,19 +577,27 @@ function groupMenu(e) {
 /* ---------------- map view ---------------- */
 function filtered(list) {
   const q = S.q.trim().toLowerCase();
-  return list.filter(r => (!q || (r.name + " " + (r.city || "")).toLowerCase().includes(q)) && (!S.ftype || r.type === S.ftype)
+  return list.filter(r => (!q || (r.name + " " + (r.city || "")).toLowerCase().includes(q)) && (!S.ftype || tagsOf(r).includes(S.ftype))
     && (S.fvis === "all" || (S.fvis === "yes" ? r.n > 0 : r.n === 0)));
 }
-function ritem(r, extra = "") {
-  return `<div class="ritem" data-r="${r.id}">${extra}${tileHTML(r)}
+function ritem(r, extra = "", status = "", showMapButton = false) {
+  const located = r.lat != null && r.lng != null;
+  const label = located ? "Mostra sulla mappa" : "Posizione non disponibile";
+  return `<div class="ritem${r.n === 0 ? " unrated" : ""}" data-r="${r.id}">${extra}${tileHTML(r)}
     <div class="rbody"><div class="rname">${esc(r.name)}</div>
-      <div class="rmeta">${typeLabel(r.type)}${r.city ? " · " + esc(r.city) : ""}${r.distance != null ? ` · ${Math.round(r.distance)} km` : ""}</div>
-      <div class="rscore">${r.n ? `<span class="star">★</span><b>${fmt(r.experience)}</b> · ${r.n} recension${r.n === 1 ? "e" : "i"}${r.price ? ` · ${euros(Math.round(r.price * 2) / 2)}` : ""}` : '<span class="tag g">da provare</span>'}</div></div>
+      <div class="rmeta">${esc(typeLabels(r))}${r.city ? " · " + esc(r.city) : ""}${r.distance != null ? ` · ${Math.round(r.distance)} km` : ""}</div>
+      <div class="rscore">${r.n ? `<span class="star">★</span><b>${fmt(r.experience)}</b> · ${r.n} recension${r.n === 1 ? "e" : "i"}${r.price ? ` · ${euros(Math.round(r.price * 2) / 2)}` : ""}` : '<span class="tag g">da provare</span>'}</div>${status}</div>
+    ${showMapButton ? `<button type="button" class="ext locate" title="${label}" aria-label="${label} · ${esc(r.name)}" ${located ? "" : "disabled"}>${I.pin}</button>` : ""}
     ${r.maps_url || r.tripadvisor ? `<a class="ext" href="${esc(r.maps_url || r.tripadvisor)}" target="_blank" rel="noopener" title="Apri">${I.ext}</a>` : ""}</div>`;
 }
-function bindItems(root) { $$(".ritem[data-r]", root).forEach(x => x.onclick = e => { if (!e.target.closest("a")) restaurantModal(+x.dataset.r); }); }
+function bindItems(root, locate) {
+  $$(".ritem[data-r]", root).forEach(x => x.onclick = e => {
+    if (e.target.closest(".locate")) locate?.(+x.dataset.r);
+    else if (!e.target.closest("a")) restaurantModal(+x.dataset.r);
+  });
+}
 function chipsHTML() {
-  return `<div class="chips filters" id="fchips"><button class="chip ${!S.ftype ? "on" : ""}" data-t="">Tutti</button>${TYPES.map(([k, l]) => `<button class="chip ${S.ftype === k ? "on" : ""}" data-t="${k}">${l}</button>`).join("")}</div>`;
+  return `<div class="chips filters" id="fchips"><button class="chip ${!S.ftype ? "on" : ""}" data-t="">Tutti</button>${cuisines().map(([k, l]) => `<button class="chip ${S.ftype === k ? "on" : ""}" data-t="${esc(k)}">${esc(l)}</button>`).join("")}</div>`;
 }
 function bindChips(cb) { $$("#fchips .chip").forEach(c => c.onclick = () => { S.ftype = c.dataset.t; cb(); }); }
 
@@ -314,7 +606,7 @@ function mapView() {
   $("#main").innerHTML = `<div class="mapwrap"><div style="position:relative"><div id="map"></div>
       <div class="maptag">${I.pin}<span id="mcount"></span></div></div>
     <div><div class="searchrow"><input class="inp search" id="q" placeholder="Cerca un ristorante…" value="${esc(S.q)}">
-      <select class="inp search fsel" id="ft"><option value="">Tutti i tipi</option>${TYPES.map(([k, l]) => `<option value="${k}" ${S.ftype === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select class="inp search fsel" id="ft"><option value="">Tutti i tipi</option>${cuisines().map(([k, l]) => `<option value="${esc(k)}" ${S.ftype === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
       <select class="inp search fsel" id="fv">${[["all", "Tutti i locali"], ["yes", "Già visitati"], ["no", "Da provare"]].map(([k, l]) => `<option value="${k}" ${S.fvis === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="listhead">Ristoranti del gruppo <span class="n" id="lc"></span></div><div id="list"></div></div></div>`;
   const map = S.map = L.map("map", { zoomControl: true }).setView([S.G.group.lat || 43.3, S.G.group.lng || 13.7], 11);
@@ -323,15 +615,30 @@ function mapView() {
   const draw = (fit) => {
     const list = filtered(all).sort((a, b) => (b.last || "").localeCompare(a.last || "") || a.name.localeCompare(b.name));
     $("#lc").textContent = list.length;
-    $("#list").innerHTML = list.map(r => ritem(r)).join("") || '<div class="empty">Nessun ristorante trovato.</div>';
-    bindItems($("#list"));
+    $("#list").innerHTML = list.map(r => ritem(r, "", "", true)).join("") || '<div class="empty">Nessun ristorante trovato.</div>';
+    const markers = new Map();
+    map.closePopup();
+    bindItems($("#list"), id => {
+      const marker = markers.get(id);
+      if (!marker) return;
+      const point = marker.getLatLng(), r = by[id];
+      map.stop().setView(point, Math.max(map.getZoom(), r.approx ? 14 : 17), { animate: false });
+      L.popup({ offset: [0, -40], autoPan: false })
+        .setLatLng(point)
+        .setContent(`<strong>${esc(r.name)}</strong>${r.approx ? "<br>Posizione indicativa" : ""}`)
+        .openOn(map);
+      if (matchMedia("(max-width: 860px)").matches) {
+        map.getContainer().scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    });
     layer.clearLayers(); const pts = [];
     for (const r of list) {
-      if (r.lat == null) continue;
+      if (r.lat == null || r.lng == null) continue;
       const jit = r.approx ? ((r.id * 9301 % 100) / 100 - .5) * .01 : 0;
       const ll = [r.lat + jit, r.lng + jit * 1.3]; pts.push(ll);
       const icon = L.divIcon({ className: "", iconSize: [40, 40], iconAnchor: [20, 44], html: `<div class="pin ${r.n ? "" : "nov"} ${r.approx ? "approx" : ""}"><span>${r.n ? fmt(r.experience) : "·"}</span></div>` });
-      L.marker(ll, { icon, title: r.name }).addTo(layer).on("click", () => restaurantModal(r.id));
+      const marker = L.marker(ll, { icon, title: r.name }).addTo(layer).on("click", () => restaurantModal(r.id));
+      markers.set(r.id, marker);
     }
     $("#mcount").textContent = `${pts.length} locali del gruppo`;
     if (fit && pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 14 });
@@ -373,14 +680,18 @@ function rankView() {
     let list = filtered(Object.values(by)).filter(r => r.n > 0);
     const k = S.rsort;
     list.sort((a, b) => k === "cheap" ? (a.price ?? 9) - (b.price ?? 9) : (b[k] ?? -1) - (a[k] ?? -1) || b.n - a.n);
-    $("#rl").innerHTML = list.map((r, i) => ritem(r, `<div class="rank ${i < 3 ? "top" : ""}">${String(i + 1).padStart(2, "0")}</div>`).replace(/<a class="ext"[\s\S]*?<\/a>/, "").replace(/<\/div>$/, `<div class="cols rank-cols"><div><b>${fmt(r.experience)}</b>Esperienza</div><div class="hide-m"><b>${fmt(r.qp)}</b>Qualità/€</div><div class="hide-m"><b>${euros(r.price == null ? null : Math.round(r.price * 2) / 2)}</b>Prezzo</div><div><b>${r.n}/${(S.G.polls.find(p => p.restaurant_id === r.id) || {}).invited?.length || S.G.members.length}</b>Voti</div></div></div>`)).join("") || '<div class="empty">Ancora nessun voto.</div>';
+    $("#rl").innerHTML = list.map((r, i) => {
+      const p = S.G.polls.find(x => x.restaurant_id === r.id && x.open) || S.G.polls.find(x => x.restaurant_id === r.id);
+      const progress = p ? `${votedCount(p)}/${p.invited.length}` : r.n;
+      return ritem(r, `<div class="rank ${i < 3 ? "top" : ""}">${String(i + 1).padStart(2, "0")}</div>`, p?.open ? `<span class="rank-progress">In corso · ${progress} voti</span>` : "").replace(/<a class="ext"[\s\S]*?<\/a>/, "").replace(/<\/div>$/, `<div class="cols rank-cols"><div><b>${fmt(r.experience)}</b>Esperienza</div><div class="hide-m"><b>${fmt(r.qp)}</b>Qualità/€</div><div class="hide-m"><b>${euros(r.price == null ? null : Math.round(r.price * 2) / 2)}</b>Prezzo</div><div><b>${progress}</b>${p?.open ? "In corso" : "Voti"}</div></div></div>`);
+    }).join("") || '<div class="empty">Ancora nessun voto.</div>';
     bindItems($("#rl"));
   };
   const all = Object.values(by), vis = all.filter(r => r.n);
   const V = S.G.votes, ms = memberStats();
   const best = [...vis].sort((a, b) => b.experience - a.experience || b.n - a.n)[0];
   const value = [...vis].filter(r => r.qp != null).sort((a, b) => b.qp - a.qp || b.n - a.n)[0];
-  const typeRows = TYPES.map(([k, l]) => { const rs = vis.filter(r => r.type === k); return [l, avg(rs.map(r => r.experience)), `${l}: media ${fmt(avg(rs.map(r => r.experience)))} su ${rs.length} locali`, `(${rs.length})`]; }).filter(r => r[1] != null).sort((a, b) => b[1] - a[1]);
+  const typeRows = cuisines().map(([k, l]) => { const rs = vis.filter(r => tagsOf(r).includes(k)); return [l, avg(rs.map(r => r.experience)), `${l}: media ${fmt(avg(rs.map(r => r.experience)))} su ${rs.length} locali`, `(${rs.length})`]; }).filter(r => r[1] != null).sort((a, b) => b[1] - a[1]);
   const dist = [0, 1, 2, 3, 4].map(i => { const lo = i * 2, hi = lo + 2; const n = V.filter(v => v.experience != null && v.experience >= lo && (i === 4 ? v.experience <= hi : v.experience < hi)).length; return [`${lo}–${hi}`, n, `Voti tra ${lo} e ${hi}: ${n}`]; }).reverse();
   const prices = [1, 2, 3, 4, 5].map(p => { const rs = vis.filter(r => r.price != null && Math.round(r.price) === p); return ["€".repeat(p), rs.length, `${"€".repeat(p)}: ${rs.length} locali`]; });
   const voters = [...ms].sort((a, b) => b.n - a.n).map(m => [m.name, m.n, `${m.name}: ${m.n} recensioni, media data ${fmt(m.avg)}`]);
@@ -388,9 +699,9 @@ function rankView() {
   const tab = S.rtab || "rank";
   $("#main").innerHTML = `<div class="wrap">
     <div class="card">
-    <div class="cardtop"><div><h2>${tab === "stats" ? "Statistiche del gruppo" : "Classifica del gruppo"}</h2><p class="sub">${tab === "stats" ? "I numeri delle vostre uscite." : "I preferiti secondo le vostre recensioni."}</p></div>
+    <div class="cardtop"><div><h2>${tab === "stats" ? "Statistiche del gruppo" : "Classifica del gruppo"}</h2><p class="sub">${tab === "stats" ? "I numeri delle vostre uscite." : S.G.polls.some(p => p.open) ? "Classifica provvisoria · Le medie si aggiornano a ogni voto." : "I preferiti secondo le vostre recensioni."}</p></div>
       <div class="tabs seg"><button data-v="rank" class="${tab === "rank" ? "on" : ""}">${I.trend} Classifica</button><button data-v="stats" class="${tab === "stats" ? "on" : ""}">${I.vote} Statistiche</button></div>
-      <div class="hfilters">${tab === "stats" ? "" : `<select class="inp sel" id="tsel"><option value="">Tutti i tipi</option>${TYPES.map(([k, l]) => `<option value="${k}" ${S.ftype === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <div class="hfilters">${tab === "stats" ? "" : `<select class="inp sel" id="tsel"><option value="">Tutti i tipi</option>${cuisines().map(([k, l]) => `<option value="${esc(k)}" ${S.ftype === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
       <select class="inp sel" id="ssel">${sorts.map(([k, l]) => `<option value="${k}" ${S.rsort === k ? "selected" : ""}>Ordina: ${l}</option>`).join("")}</select>`}</div></div>
     ${tab === "stats" ? `<div>    ${kpis([["Locali visitati", `${vis.length}<small>/${all.length}</small>`, `${Math.round(vis.length / Math.max(1, all.length) * 100)}% della lista`],
       ["Media del gruppo", `${fmt(avg(V.map(v => v.experience)))}<small class="star">★</small>`, `${V.length} recensioni`],
@@ -408,20 +719,19 @@ function rankView() {
 }
 
 /* ---------------- polls ---------------- */
-function missing(p) {
-  const n = p.invited.filter(u => !S.G.votes.some(v => v.poll_id === p.id && v.user_id === u)).length;
-  return n ? `Mancano ${n} vot${n === 1 ? "o" : "i"} su ${p.invited.length}` : "Hanno votato tutti";
+function votedCount(p) {
+  const voters = new Set(S.G.votes.filter(v => v.poll_id === p.id).map(v => v.user_id));
+  return p.invited.filter(id => voters.has(id)).length;
 }
-function countdown(iso) {
-  const ms = new Date(iso) - new Date(); if (ms <= 0) return "Chiusa";
-  const h = Math.floor(ms / 36e5), d = Math.floor(h / 24);
-  return "Chiude tra " + (d ? `${d}g ${h % 24}h` : h ? `${h}h` : `${Math.ceil(ms / 6e4)} min`);
+function missing(p) {
+  const done = votedCount(p), n = p.invited.length - done;
+  return `${done}/${p.invited.length} · ${n === 1 ? "Manca 1 voto" : `Mancano ${n} voti`}`;
 }
 const guestLink = p => `${location.origin}/v/${p.token}`;
 function pollCard(p, by) {
   const r = by[p.restaurant_id] || { name: "?" }, votes = S.G.votes.filter(v => v.poll_id === p.id);
   const voted = new Set(votes.filter(v => v.user_id).map(v => v.user_id)), guests = votes.filter(v => v.guest);
-  const mine = p.invited.includes(S.G.me.id) || isAdmin();
+  const mine = S.G.me.super_admin || p.invited.includes(S.G.me.id);
   const done = p.invited.filter(u => voted.has(u)).length, pct = p.invited.length ? Math.round(done / p.invited.length * 100) : 0;
   const e = avg(votes.map(v => v.experience));
   const dots = p.invited.map(u => `<i class="dot ${voted.has(u) ? "ok" : ""}" title="${esc(memberName(u))}${voted.has(u) ? " ha votato" : " deve votare"}">${esc(initial(memberName(u)))}</i>`).join("")
@@ -441,7 +751,7 @@ function pollRow(p, by) {
   const e = avg(votes.map(v => v.experience)), q = avg(votes.map(v => v.qp)), pr = avg(votes.map(v => v.price));
   const names = votes.map(v => v.author).join(", ");
   return `<div class="poll prow" data-p="${p.id}" data-r="${p.restaurant_id}" title="Hanno votato: ${esc(names)}">${tileHTML(r)}
-    <div class="rbody"><div class="rname">${esc(r.name)} <span class="tag">${typeLabel(r.type)}</span></div>
+    <div class="rbody"><div class="rname">${esc(r.name)} <span class="tag">${esc(typeLabels(r))}</span></div>
       <div class="rmeta">${new Date(p.closes_at).toLocaleDateString("it")} · <b>${done}/${p.invited.length}</b> hanno votato${guests ? ` + ${guests} ospit${guests === 1 ? "e" : "i"}` : ""}</div></div>
     <div class="cols"><div><b class="star">★ ${fmt(e)}</b>Esperienza</div><div class="hide-m"><b>${fmt(q)}</b>Qualità/€</div><div class="hide-m"><b>${pr == null ? "–" : euros(Math.round(pr * 2) / 2)}</b>Prezzo</div></div>
     ${isAdmin() ? `<button class="iconbtn" data-a="del" title="Elimina votazione">×</button>` : ""}</div>`;
@@ -460,19 +770,17 @@ function pollsView() {
       ["Partecipazione", inv ? Math.round(done / inv * 100) + "%" : "–", `${done} vot${done===1?"o":"i"} su ${inv} inviti`],
       ["Voti da ospiti", guests, "tramite link"],
       ["Media delle votazioni", `${fmt(avg(pv.map(v => v.experience)))}<small class="star">★</small>`, `${pv.length} vot${pv.length===1?"o":"i"}`]])}
-    <div class="page" style="margin-top:22px"><div class="card"><h2>Votazioni in corso</h2><p class="sub">Chi ha già votato e chi no. Una votazione si chiude da sola quando hanno votato tutti gli invitati.</p><div class="scrollbox polls-scroll">
+    <div class="page" style="margin-top:22px"><div class="card"><h2 id="currentPolls" tabindex="-1">Votazioni in corso</h2><div class="scrollbox polls-scroll">
       ${open.map(p => pollCard(p, by)).join("") || '<div class="empty">Nessuna votazione aperta.' + (isAdmin() ? ' Creane una con <b>+ Nuova votazione</b>.' : `<br>Le votazioni le crea un admin del gruppo (${esc(S.G.members.filter(m => m.role === "admin").map(m => m.name).join(", "))}): quando ti invita, la trovi qui e nella 🔔.`) + "</div>"}
       </div></div>
-    <div class="side-stats">${bars("Partecipazione per persona", part, 100, v => Math.round(v) + "%")}${bars("Risultati delle votazioni concluse", res, 10)}</div></div></div>`;
+    <div class="side-stats">${bars("Partecipazione per persona", part, 100, v => Math.round(v) + "%")}${res.length ? bars("Risultati delle votazioni concluse", res, 10) : ""}</div></div></div>`;
   $$(".poll").forEach(el => {
     const p = S.G.polls.find(x => x.id == el.dataset.p);
     $$("[data-a]", el).forEach(b => b.onclick = async () => {
       const a = b.dataset.a;
       if (a === "vote") voteModal(p);
       if (a === "link") copy(guestLink(p));
-      if (a === "add") inviteModal(p);
-      if (a === "close" && confirm("Chiudere la votazione adesso?")) { await api(`/g/${S.gid}/polls/${p.id}/close`, "POST"); reload(); }
-      if (a === "del" && confirm("Eliminare la votazione e i suoi voti?")) { await api(`/g/${S.gid}/polls/${p.id}`, "DELETE"); reload(); }
+      if (a === "del" && await confirmAction("Eliminare la votazione e i suoi voti?", "Elimina")) { await api(`/g/${S.gid}/polls/${p.id}`, "DELETE"); reload(); }
     });
   });
   $$(".prow").forEach(el => el.addEventListener("click", e => { if (!e.target.closest("[data-a]")) restaurantModal(+el.dataset.r); }));
@@ -507,6 +815,36 @@ function voteRow(v, by, showR = true) {
 }
 
 /* ---------------- modals ---------------- */
+function confirmAction(message, action = "Conferma") {
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "confirm-dialog";
+    dialog.setAttribute("aria-label", "Conferma");
+    dialog.innerHTML = `<form method="dialog"><p>${esc(message)}</p>
+      <div class="row"><button class="btn ghost" value="cancel" autofocus>Annulla</button>
+      <button class="btn ${action === "Elimina" ? "danger" : ""}" value="ok">${esc(action)}</button></div></form>`;
+    dialog.addEventListener("keydown", e => {
+      if (e.key === "Escape") e.stopPropagation();
+    });
+    dialog.addEventListener("click", e => {
+      if (e.target === dialog) {
+        const r = dialog.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close("cancel");
+      }
+    });
+    const onRouteChange = () => dialog.close("cancel");
+    window.addEventListener("hashchange", onRouteChange);
+    dialog.addEventListener("close", () => {
+      window.removeEventListener("hashchange", onRouteChange);
+      const accepted = dialog.returnValue === "ok";
+      dialog.remove();
+      resolve(accepted);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 function modal(html, cls = "") {
   const o = document.createElement("div"); o.className = "overlay";
   o.innerHTML = `<div class="modal ${cls}"><button class="x" aria-label="Chiudi">×</button>${html}</div>`;
@@ -559,7 +897,7 @@ function voteModal(p) {
   const r = aggregates()[p.restaurant_id];
   const prev = S.G.votes.find(v => v.poll_id === p.id && v.user_id === S.G.me.id) || {};
   const { el, close } = modal(`<div class="kicker">Nuova visita · <span class="countdown">${missing(p)}</span></div><h3>Com'è andata?</h3>
-    <p class="sub" style="margin:0">${esc(r.name)} · ${typeLabel(r.type)}</p>${voteFields(prev)}
+    <p class="sub" style="margin:0">${esc(r.name)} · ${esc(typeLabels(r))}</p>${voteFields(prev)}
     <div class="msg err" id="ve"></div><button class="btn lg" id="vs" style="margin-top:22px">${prev.id ? "Aggiorna voto" : "Pubblica recensione"}</button>`);
   const get = bindVoteFields(el, prev);
   $("#vs", el).onclick = async () => {
@@ -568,57 +906,116 @@ function voteModal(p) {
   };
 }
 
-function membersPick(sel = null, exclude = []) {
-  return `<div class="chips" id="mp">${S.G.members.filter(m => !exclude.includes(m.id)).map(m => `<button type="button" class="chip ${sel === null || sel.includes(m.id) ? "on" : ""}" data-u="${m.id}">${esc(m.name)}</button>`).join("")}</div>
-   <div class="row" style="margin-top:8px"><a href="#" id="mall" class="hint">Tutti</a><a href="#" id="mnone" class="hint">Nessuno</a></div>`;
-}
-function bindMembersPick(el) {
-  $$("#mp .chip", el).forEach(c => c.onclick = () => c.classList.toggle("on"));
-  $("#mall", el).onclick = e => { e.preventDefault(); $$("#mp .chip", el).forEach(c => c.classList.add("on")); };
-  $("#mnone", el).onclick = e => { e.preventDefault(); $$("#mp .chip", el).forEach(c => c.classList.remove("on")); };
-  return () => $$("#mp .chip.on", el).map(c => +c.dataset.u);
-}
 
-function inviteModal(p) {
-  const r = aggregates()[p.restaurant_id];
-  const { el, close } = modal(`<div class="kicker">Votazione · ${esc(r.name)}</div><h3>Aggiungi persone</h3>
-    <p class="sub">Puoi aggiungere membri fino alla scadenza. Gli ospiti votano con il link.</p>
-    ${p.invited.length === S.G.members.length ? '<div class="empty">Tutti i membri sono già invitati.</div>' : membersPick([], p.invited)}
-    <div class="row" style="margin-top:22px"><button class="btn" id="ia">Invita</button><button class="btn ghost" id="il">${I.link} Copia link ospiti</button></div>`);
-  const get = $("#mp", el) ? bindMembersPick(el) : () => [];
-  $("#ia", el).onclick = async () => { await api(`/g/${S.gid}/polls/${p.id}/invite`, "POST", { user_ids: get() }); close(); reload(); };
-  $("#il", el).onclick = () => copy(guestLink(p));
+async function loadInviteGroups(el) {
+  const box = $("#membergroups", el); if (!box) return;
+  try {
+    const { groups: data, ungrouped } = await api(`/g/${S.gid}/invite-options`);
+    box.innerHTML = `<button type="button" class="inp tag-toggle" id="groupCount">Gruppi (0)</button>
+      <div class="invite-options" id="inviteGroups" hidden>
+        ${data.map(d => `<label><input type="checkbox" data-g="${d.id}"><span>${esc(d.name)} (${d.members.length})</span></label>`).join("")}
+        <label class="ungrouped"><input type="checkbox" data-g="ungrouped" ${ungrouped.length ? "" : "disabled"}><span>Utenti senza gruppo (${ungrouped.length})</span></label>
+      </div>
+      <button type="button" class="inp tag-toggle" id="memberCount">Membri (0)</button>
+      <div class="invite-options" id="inviteMembers" hidden><p class="hint">Seleziona un gruppo o una categoria</p></div>`;
+    const groups = $("#inviteGroups", box), members = $("#inviteMembers", box);
+    floatingPicker($("#groupCount", box), groups);
+    floatingPicker($("#memberCount", box), members);
+    const updateCount = () => {
+      $("#memberCount", box).textContent = `Membri (${$$("input:checked", members).length})`;
+    };
+    groups.onchange = () => {
+      const selected = new Set($$("input:checked", groups).map(c => c.dataset.g));
+      const excluded = new Set($$("input:not(:checked)", members).map(c => +c.dataset.u));
+      const people = new Map();
+      for (const d of [...data, { id: "ungrouped", members: ungrouped }]) {
+        if (selected.has(String(d.id))) {
+          for (const m of d.members) people.set(m.id, m.name);
+        }
+      }
+      $("#groupCount", box).textContent = `Gruppi (${selected.size})`;
+      members.innerHTML = [...people].sort((a, b) => a[1].localeCompare(b[1], "it"))
+        .map(([id, name]) => `<label><input type="checkbox" data-u="${id}" ${excluded.has(id) ? "" : "checked"}><span>${esc(name)}</span></label>`).join("")
+        || '<p class="hint">Seleziona un gruppo o una categoria</p>';
+      updateCount();
+    };
+    members.onchange = updateCount;
+  } catch (e) { box.innerHTML = `<div class="msg err">Impossibile caricare i membri: ${esc(e.message)}</div>`; }
 }
 
 /* "Nuova votazione" (admin) / "Aggiungi locale" (membro) */
-function newModal(preset) {
+function newModal(preset, restaurantOnly = false) {
   const admin = isAdmin(), by = aggregates(), list = Object.values(by);
-  let picked = preset ? by[preset] : null, geo = null, type = picked?.type || "";
-  const { el, close } = modal(`<div class="kicker">${admin ? "Nuova votazione" : "Nuovo locale"}</div><h3>${admin ? "Dove siete stati?" : "Proponi un locale"}</h3>
-    <label class="f">Ristorante (nome e città)</label>
-    <div class="row" style="position:relative"><input class="inp" id="nn" placeholder="es. Borgo Antico, Civitanova" autocomplete="off" value="${esc(picked?.name || "")}"><button class="btn" id="gm">Apri Google Maps</button><div class="suggest hidden" id="sg"></div></div>
+  let picked = preset ? by[preset] : null, geo = null;
+  const { el, close } = modal(`<div class="kicker">${restaurantOnly ? "Aggiungi ristorante" : admin ? "Nuova votazione" : "Nuovo locale"}</div><h3>${restaurantOnly ? "Aggiungi un locale alla lista" : admin ? "Dove siete stati?" : "Proponi un locale"}</h3>
+    ${restaurantOnly ? "" : `<button class="inp tag-toggle" type="button" id="existing"><span>Seleziona ristorante</span></button>
+      <div id="restaurantPicker" hidden>
+        <input type="search" class="inp" placeholder="Cerca per nome o città…" aria-label="Cerca ristorante per nome o città" autocomplete="off">
+        <div class="restaurant-results"></div>
+      </div>`}
+    <label class="f" for="nn">Nuovo ristorante (link Google Maps)</label>
+    <div class="row" style="position:relative"><input class="inp" id="nn" placeholder="es. Borgo Antico" autocomplete="off" value="${esc(picked?.name || "")}"><button class="btn" id="gm">Apri Google Maps</button><div class="suggest hidden" id="sg"></div></div>
     <div id="newpart">
       <label class="f">Incolla qui il link del locale trovato</label>
       <div class="row"><input class="inp" id="nl" placeholder="Link Google Maps"><button class="btn" id="as">Associa</button></div>
       <div class="msg" id="am"></div>
-      <label class="f">Tipo di cucina</label><div class="chips" id="tc">${TYPES.map(([k, l]) => `<button type="button" class="chip" data-t="${k}">${l}</button>`).join("")}</div>
-      <label class="f">Città</label><input class="inp" id="nc" placeholder="es. Civitanova Marche (MC)">
+      <label class="f">Tipi di cucina</label><div id="tc"></div>
       <label class="f">Link TripAdvisor (facoltativo)</label><input class="inp" id="nt" placeholder="https://www.tripadvisor.it/…">
     </div>
     <div class="msg" id="pk"></div>
-    ${admin ? `<label class="f">Invita al voto</label>${membersPick()}` : ""}
+    ${admin && !restaurantOnly ? `<div class="f" id="inviteTitle">Membri coinvolti</div><div id="membergroups" role="group" aria-labelledby="inviteTitle">Caricamento gruppi…</div>` : ""}
     <div class="msg err" id="ne"></div>
-    <button class="btn lg" id="ns" style="margin-top:22px">${admin ? "Crea votazione e invia" : "Aggiungi alla lista"}</button>`);
+    <button class="btn lg" id="ns" style="margin-top:22px">${restaurantOnly || !admin ? "Aggiungi alla lista" : "Crea votazione e invia"}</button>`);
   const nn = $("#nn", el), sg = $("#sg", el);
-  const getM = admin ? bindMembersPick(el) : null;
+  const existing = $("#existing", el);
   const setPicked = r => {
     picked = r; $("#newpart", el).classList.toggle("hidden", !!r);
+    if (existing) $("span", existing).textContent = r ? [r.name, r.city].filter(Boolean).join(" · ") : "Seleziona ristorante";
     $("#pk", el).innerHTML = r ? `✓ Già nella lista: <b>${esc(r.name)}</b> ${r.n ? `(★ ${fmt(r.experience)}, ${r.n} voti)` : ""} · <a href="#" id="unp">cambia</a>` : "";
     if (r) $("#unp", el).onclick = e => { e.preventDefault(); nn.value = ""; setPicked(null); nn.focus(); };
   };
   setPicked(picked);
-  const paintType = () => $$("#tc .chip", el).forEach(c => c.classList.toggle("on", c.dataset.t === type));
-  $$("#tc .chip", el).forEach(c => c.onclick = () => { type = c.dataset.t; paintType(); });
+  if (existing) {
+    const panel = $("#restaurantPicker", el), search = $("input", panel), results = $(".restaurant-results", panel);
+    const normalize = value => value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+    const entries = [...list].sort((a, b) => a.name.localeCompare(b.name, "it"))
+      .map(r => ({ r, key: normalize(r.name + " " + (r.city || "")) }));
+    function filterRestaurants() {
+      const terms = normalize(search.value.trim()).split(/\s+/);
+      results.innerHTML = entries.filter(({ key }) => terms.every(t => key.includes(t)))
+        .map(({ r }) => `<button type="button" data-id="${r.id}">${esc(r.name)}${r.city ? `<small>${esc(r.city)}</small>` : ""}</button>`).join("")
+        || '<p class="hint" role="status">Nessun ristorante trovato</p>';
+      results.scrollTop = 0;
+    }
+    floatingPicker(existing, panel, existing, () => {
+      search.value = "";
+      filterRestaurants();
+      search.focus({ preventScroll: true });
+    });
+    search.oninput = filterRestaurants;
+    results.onclick = e => {
+      const item = e.target.closest("button");
+      if (!item) return;
+      const r = by[item.dataset.id];
+      nn.value = r.name;
+      setPicked(r);
+      existing.click();
+      existing.focus({ preventScroll: true });
+    };
+    panel.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" && e.target === search) {
+        e.preventDefault();
+        $("button", results)?.click();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const items = [search, ...$$("button", results)];
+        items[items.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
+      }
+    };
+  }
+  const readTags = tagPicker($("#tc", el));
+  if (admin && !restaurantOnly) loadInviteGroups(el);
   nn.oninput = () => {
     if (picked) setPicked(null);
     const q = nn.value.trim().toLowerCase(); const m = q ? list.filter(r => r.name.toLowerCase().includes(q)).slice(0, 8) : [];
@@ -627,29 +1024,42 @@ function newModal(preset) {
   };
   nn.onblur = () => setTimeout(() => sg.classList.add("hidden"), 150);
   $("#gm", el).onclick = () => window.open("https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(nn.value.trim() || "ristorante"), "_blank");
+  const link = $("#nl", el);
+  link.oninput = () => { geo = null; $("#am", el).textContent = ""; };
   $("#as", el).onclick = async () => {
     $("#am", el).textContent = "Sto leggendo il link…"; $("#am", el).classList.remove("err");
     try {
-      geo = await api("/resolve", "POST", { url: $("#nl", el).value.trim() });
-      if (geo.name && (!nn.value.trim() || nn.value.trim().length < geo.name.length / 2)) nn.value = geo.name;
+      const url = link.value.trim();
+      const info = await api("/resolve", "POST", { url });
+      if (url !== link.value.trim()) throw new Error("Il link è cambiato. Riprova.");
+      geo = info;
       if (!nn.value.trim() && geo.name) nn.value = geo.name;
-      $("#am", el).textContent = "Locale associato. Completa la recensione.";
+      $("#am", el).textContent = geo.city ? "Locale associato · " + geo.city : "Posizione associata";
     } catch (x) { geo = null; $("#am", el).textContent = x.message; $("#am", el).classList.add("err"); }
   };
   $("#ns", el).onclick = async () => {
     const btn = $("#ns", el); btn.disabled = true;
     try {
+      const user_ids = [...new Set($$("#membergroups input[data-u]:checked", el).map(x => +x.dataset.u))];
+      if (!restaurantOnly && admin && !user_ids.length) throw new Error("Seleziona almeno una persona per il voto");
+      if (!picked && link.value.trim() && !geo) {
+        await $("#as", el).onclick();
+        if (!geo) { btn.disabled = false; return; }
+      }
+      if (picked && restaurantOnly) throw new Error("Ristorante già in lista");
       let rid = picked?.id;
       if (!rid) {
         const name = nn.value.trim(); if (!name) throw new Error("Scrivi il nome del ristorante");
-        const ex = list.find(r => r.name.toLowerCase() === name.toLowerCase());
+        const ex = list.find(r => r.name.toLowerCase() === name.toLowerCase() &&
+          (geo ? r.maps_url === geo.url || (r.lat === geo.lat && r.lng === geo.lng) : !r.city));
+        if (ex && restaurantOnly) throw new Error("Ristorante già in lista");
         if (ex) rid = ex.id;
-        else rid = (await api(`/g/${S.gid}/restaurants`, "POST", { name, type: type || "altro", city: $("#nc", el).value, tripadvisor: $("#nt", el).value,
+        else rid = (await api(`/g/${S.gid}/restaurants`, "POST", { name, tags: readTags(), city: geo?.city || "", tripadvisor: $("#nt", el).value,
           lat: geo?.lat ?? null, lng: geo?.lng ?? null, maps_url: geo?.url || null, image: geo?.image || null })).id;
+        picked = { id: rid };
       }
-      if (admin) {
-        const users = getM();
-        const pid = (await api(`/g/${S.gid}/polls`, "POST", { restaurant_id: rid, user_ids: users })).id;
+      if (admin && !restaurantOnly) {
+        const pid = (await api(`/g/${S.gid}/polls`, "POST", { restaurant_id: rid, user_ids })).id;
         close(); await reload(false); location.hash = `#/g/${S.gid}/polls`; render();
         const p = S.G.polls.find(x => x.id === pid);
         toast("Votazione creata");
@@ -663,7 +1073,7 @@ function restaurantModal(rid) {
   closeDropdown();
   const by = aggregates(), r = by[rid]; if (!r) return;
   const open = S.G.polls.find(p => p.open && p.restaurant_id === rid);
-  const { el, close } = modal(`<div class="kicker">${typeLabel(r.type)}${r.city ? " · " + esc(r.city) : ""}${r.distance != null ? ` · ${Math.round(r.distance)} km da ${esc(S.G.group.city)}` : ""}</div>
+  const { el, close } = modal(`<div class="kicker">${esc(typeLabels(r))}${r.city ? " · " + esc(r.city) : ""}${r.distance != null ? ` · ${Math.round(r.distance)} km da ${esc(S.G.group.city)}` : ""}</div>
     ${isGuest() ? (r.image ? `<div class="rcover" style="background-image:url('${esc(r.image)}')"></div>` : "")
       : `<div class="rcover drop${r.image ? "" : " empty"}" id="rdrop" ${r.image ? `style="background-image:url('${esc(r.image)}')"` : ""} title="Trascina una foto o clicca per caricarla">
           <div class="dropmsg">${r.image ? "Cambia foto" : "Trascina qui una foto<br><small>oppure clicca per caricarla dal dispositivo</small>"}</div></div>`}
@@ -673,17 +1083,17 @@ function restaurantModal(rid) {
       ${r.tripadvisor ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(r.tripadvisor)}">${I.ext} TripAdvisor</a>` : ""}
       ${isAdmin() && !open ? `<button class="btn sm" id="inv">${I.plus} Invita al voto</button>` : ""}
       ${open ? `<button class="btn sm orange" id="gopoll">Votazione in corso</button>` : ""}
-      ${isGuest() ? "" : '<button class="btn sm ghost" id="edit">Modifica</button>'}
+      ${isGuest() ? "" : '<button class="btn sm ghost" id="edit" aria-controls="ed" aria-expanded="false">Modifica</button>'}
     </div>
     ${r.n ? `<div class="scorepills" style="margin:14px 0"><span class="sp">Esperienza <b>★ ${fmt(r.experience)}</b></span><span class="sp">Qualità/€ <b>${fmt(r.qp)}</b></span><span class="sp">Prezzo <b>${euros(r.price == null ? null : Math.round(r.price * 2) / 2)}</b></span>${r.price_pp ? `<span class="sp"><b>${fmt(r.price_pp, 0)} €</b> a persona</span>` : ""}<span class="sp"><b>${r.n}</b> vot${r.n === 1 ? "o" : "i"}</span></div>` : `<p class="sub" style="margin-top:14px">Non ci siete ancora stati.${r.proposed_by ? ` Proposto da ${esc(r.proposed_by)}.` : ""}</p>`}
     <div id="ed" class="hidden">
       <label class="f">Nome</label><input class="inp" id="en" value="${esc(r.name)}">
-      <label class="f">Tipo</label><div class="chips" id="et">${TYPES.map(([k, l]) => `<button type="button" class="chip ${r.type === k ? "on" : ""}" data-t="${k}">${l}</button>`).join("")}</div>
+      <label class="f">Tipi di cucina</label><div id="et"></div>
       <label class="f">Città</label><input class="inp" id="ec" value="${esc(r.city || "")}">
       <label class="f">Link Google Maps (per la posizione esatta)</label><input class="inp" id="eg" value="${esc(r.maps_url || "")}" placeholder="Incolla il link da Condividi">
       <label class="f">TripAdvisor</label><input class="inp" id="eta" value="${esc(r.tripadvisor || "")}">
       <div class="msg err" id="ee"></div>
-      <div class="row" style="margin-top:16px"><button class="btn" id="es">Salva</button>${isAdmin() ? '<button class="btn danger" id="ex">Elimina ristorante</button>' : ""}</div>
+      ${isAdmin() ? '<button class="btn danger" id="ex" style="margin-top:16px">Elimina ristorante</button>' : ""}
     </div>
     <div id="hist">${r.votes.map(v => `<div class="vrow"><span class="avatar sm">${esc(initial(v.author))}</span>
       <div class="vname"><b>${esc(v.author)}</b>${v.guest ? ' <span class="tag g">ospite</span>' : ""}${v.review ? `<div class="hint" title="${esc(v.review)}">${esc(v.review)}</div>` : ""}</div>
@@ -703,23 +1113,42 @@ function restaurantModal(rid) {
     drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer.files[0]; f && upload(f); };
   }
   $("#gopoll", el) && ($("#gopoll", el).onclick = () => { close(); location.hash = `#/g/${S.gid}/polls`; });
-  let t = r.type;
-  $$("#et .chip", el).forEach(c => c.onclick = () => { t = c.dataset.t; $$("#et .chip", el).forEach(x => x.classList.toggle("on", x === c)); });
-  $("#edit", el) && ($("#edit", el).onclick = () => $("#ed", el).classList.toggle("hidden"));
-  $("#es", el).onclick = async () => {
+  const edit = $("#edit", el);
+  if (!edit) return;
+  const editTags = tagPicker($("#et", el), tagsOf(r));
+  edit.onclick = async () => {
+    if ($("#ed", el).classList.contains("hidden")) {
+      $("#ed", el).classList.remove("hidden");
+      edit.textContent = "Salva modifica";
+      edit.classList.remove("ghost");
+      edit.setAttribute("aria-expanded", "true");
+      return;
+    }
+    edit.disabled = true;
+    $("#ee", el).textContent = "";
     try {
-      const data = { name: $("#en", el).value.trim(), type: t, city: $("#ec", el).value.trim(), tripadvisor: $("#eta", el).value.trim() || null };
+      const data = { name: $("#en", el).value.trim(), tags: editTags(), city: $("#ec", el).value.trim(), tripadvisor: $("#eta", el).value.trim() || null };
       const g = $("#eg", el).value.trim();
-      if (g && g !== r.maps_url) { const info = await api("/resolve", "POST", { url: g }); Object.assign(data, { maps_url: g, lat: info.lat, lng: info.lng, image: info.image || null }); }
-      await api(`/g/${S.gid}/restaurants/${rid}`, "PATCH", data); close(); toast("Salvato"); reload();
-    } catch (x) { $("#ee", el).textContent = x.message; }
+      if (g && g !== r.maps_url) { const info = await api("/resolve", "POST", { url: g }); Object.assign(data, { maps_url: info.url, city: info.city || data.city, lat: info.lat, lng: info.lng, image: info.image || null }); }
+      await api(`/g/${S.gid}/restaurants/${rid}`, "PATCH", data);
+      await reload();
+      if (el.isConnected) {
+        close();
+        restaurantModal(rid);
+      }
+      toast("Modifica salvata");
+    } catch (x) {
+      edit.disabled = false;
+      $("#ee", el).textContent = x.message;
+      $("#ee", el).scrollIntoView({ block: "nearest" });
+    }
   };
-  $("#ex", el) && ($("#ex", el).onclick = async () => { if (confirm("Eliminare il ristorante e tutti i suoi voti?")) { await api(`/g/${S.gid}/restaurants/${rid}`, "DELETE"); close(); reload(); } });
+  $("#ex", el) && ($("#ex", el).onclick = async () => { if (await confirmAction("Eliminare il ristorante e tutti i suoi voti?", "Elimina")) { await api(`/g/${S.gid}/restaurants/${rid}`, "DELETE"); close(); reload(); } });
 }
 
 function settingsModal(tab = "members") {
   const by = aggregates();
-  const tabs = [["members", "👥 Membri"], ["groups", "🏷 Gruppi"], ["rest", "🍽 Ristoranti"], ["link", "🔗 Link di condivisione"], ["account", "👤 Il mio account"]];
+  const tabs = [["members", "👥 Membri"], ["groups", "🏷 Gruppi"], ["rest", "🍽 Ristoranti"], ["tags", "🏷 Tag"], ["link", "🔗 Link di condivisione"], ["account", "👤 Il mio account"]];
   const { el, close } = modal(`<h3 style="margin-top:0;font-size:26px">Impostazioni</h3><div class="set" style="margin-top:20px"><div class="side">${tabs.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div><div id="sb"></div></div>`, "wide");
   const show = async k => {
     $$(".side button", el).forEach(b => b.classList.toggle("on", b.dataset.k === k));
@@ -727,10 +1156,13 @@ function settingsModal(tab = "members") {
     if (k === "members") {
       await refreshMe();
       const states = await Promise.all(S.groups.map(g => g.id === S.gid ? S.G : api(`/g/${g.id}`)));
-      const rowsM = states.flatMap(G => G.members.map(m => ({ ...m, G })));
-      rowsM.sort((a, b) => a.name.localeCompare(b.name) || a.G.group.name.localeCompare(b.G.group.name));
+      const rowsM = states.flatMap(G => G.members.filter(m => !m.external).map(m => ({ ...m, G })));
+      for (const m of S.me.global_members || []) rowsM.push({ ...m, global: true });
+      rowsM.sort((a, b) => Number(!!a.global) - Number(!!b.global) || a.name.localeCompare(b.name) || (a.G?.group.name || "").localeCompare(b.G?.group.name || ""));
       const anyAdmin = states.some(G => G.role === "admin");
       const adminGroups = S.groups.filter(g => g.role === "admin");
+      const ungrouped = anyAdmin ? (await api(`/g/${adminGroups[0].id}/invite-options`)).ungrouped
+        .filter(m => !(S.me.global_members || []).some(s => s.id === m.id)) : [];
       sb.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center"><h4>Membri (${rowsM.length})</h4>${adminGroups.length ? '<button class="btn sm" id="madd">+ Aggiungi membro</button>' : ""}</div>
         <div id="mform" class="gcard hidden"><b>Nuovo membro</b>
           <div class="mgrid"><div><label class="f">Nome</label><input class="inp" id="an" placeholder="es. Marco (o un utente già registrato)"></div>
@@ -740,13 +1172,30 @@ function settingsModal(tab = "members") {
           <div class="msg err" id="aer"></div>
           <div class="row" style="margin-top:12px"><button class="btn sm" id="aok">Aggiungi</button><button class="btn sm ghost" id="ano">Annulla</button></div></div>
         <table class="mtable"><thead><tr><th>Nome</th><th>Gruppo</th><th>Ruolo</th>${anyAdmin ? "<th></th>" : ""}</tr></thead><tbody>
-        ${rowsM.map((m, i) => { const adm = m.G.role === "admin", dis = adm ? "" : "disabled"; return `<tr data-i="${i}">
+        ${ungrouped.map(m => `<tr data-ungrouped="${m.id}"><td><b>${esc(m.name)}</b></td><td><select class="inp" aria-label="Gruppo di ${esc(m.name)}"><option value="">Senza gruppo</option>${adminGroups.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join("")}</select></td><td>—</td>${anyAdmin ? "<td></td>" : ""}</tr>`).join("")}
+        ${rowsM.map((m, i) => {
+          if (m.global) return `<tr class="super-admin-row">
+            <td><div class="mname">${avatarHTML(m.name, m.avatar)}<b>${esc(m.name)}</b>${m.id === S.me.id ? ' <span class="hint">(tu)</span>' : ""}</div></td>
+            <td>Senza gruppo</td><td><span class="tag o">Super Admin</span></td>${anyAdmin ? "<td></td>" : ""}</tr>`;
+          const adm = m.G.role === "admin", dis = adm ? "" : "disabled"; return `<tr data-i="${i}">
           <td><div class="mname">${avatarHTML(m.name, m.avatar)}${adm ? `<input class="inp" data-f="name" value="${esc(m.name)}" title="Modifica e premi Invio">` : `<b>${esc(m.name)}</b>`}${m.id === m.G.me.id ? ' <span class="hint">(tu)</span>' : ""}</div></td>
-          <td><select class="inp" data-f="group" ${dis} title="${adm ? "Sposta in un altro gruppo" : "Solo un admin può cambiarlo"}">${S.groups.map(g => `<option value="${g.id}" ${g.id === m.G.group.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></td>
+          <td><select class="inp" data-f="group" ${dis} title="${adm ? "Sposta in un altro gruppo" : "Solo un admin può cambiarlo"}"><option value="">Senza gruppo</option>${S.groups.map(g => `<option value="${g.id}" ${g.id === m.G.group.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></td>
           <td><select class="inp" data-f="role" ${dis}>${roleOpts(m.role)}</select></td>
           ${anyAdmin ? `<td class="act-c">${adm ? `<button class="ibtn" data-a="pw" title="Reset password" aria-label="Reset password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2M16 7l3 3M18.5 4.5l2 2"/></svg></button>${m.role === "admin" || m.id === m.G.me.id ? `<button class="ibtn" disabled title="${m.id === m.G.me.id ? "Non puoi rimuovere te stesso" : "Gli admin non si possono eliminare: prima rendilo Membro"}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>` : `<button class="ibtn danger" data-a="rm" title="Rimuovi dal gruppo" aria-label="Rimuovi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>`}` : ""}</td>` : ""}</tr>`; }).join("")}
         </tbody></table>`;
       const after = async () => { await reload(false); await refreshMe(); show("members"); };
+      $("h4", sb).textContent = `Membri (${rowsM.length + ungrouped.length})`;
+      $$("[data-ungrouped]", sb).forEach(tr => {
+        const select = $("select", tr), person = ungrouped.find(m => m.id === +tr.dataset.ungrouped);
+        select.onchange = async () => {
+          if (!select.value) return;
+          select.disabled = true;
+          try {
+            await api(`/g/${select.value}/members`, "POST", { name: person.name, role: "member" });
+            toast("Gruppo assegnato"); await after();
+          } catch (e) { toast(e.message); select.value = ""; select.disabled = false; }
+        };
+      });
       if ($("#madd", sb)) {
         $("#madd", sb).onclick = () => { $("#mform", sb).classList.toggle("hidden"); $("#an", sb).focus(); };
         $("#ano", sb).onclick = () => $("#mform", sb).classList.add("hidden");
@@ -757,12 +1206,17 @@ function settingsModal(tab = "members") {
           } catch (x) { $("#aer", sb).textContent = x.message; }
         };
       }
-      $$(".mtable tbody tr", sb).forEach(tr => {
+      $$(".mtable tbody tr[data-i]", sb).forEach(tr => {
         const m = rowsM[+tr.dataset.i], gid = m.G.group.id, url = `/g/${gid}/members/${m.id}`;
         const call = async (data, msg, revert) => { try { await api(url, "PATCH", data); toast(msg); await after(); } catch (x) { toast(x.message); revert && revert(); } };
         const inp = $("[data-f=name]", tr), sg = $("[data-f=group]", tr), sr = $("[data-f=role]", tr);
         inp && (inp.onkeydown = e => { if (e.key === "Enter") call({ name: inp.value }, "Nome aggiornato"); });
-        sg.onchange = () => { const to = S.groups.find(g => g.id === +sg.value); if (!confirm(`Spostare ${m.name} da ${m.G.group.name} a ${to.name}?`)) { sg.value = gid; return; } call({ group_id: +sg.value }, `${m.name} spostato in ${to.name}`, () => sg.value = gid); };
+        sg.onchange = async () => {
+          const to = S.groups.find(g => g.id === +sg.value);
+          const label = to?.name || "Senza gruppo";
+          if (!await confirmAction(to ? `Spostare ${m.name} da ${m.G.group.name} a ${label}?` : `Rimuovere ${m.name} dal gruppo ${m.G.group.name}? Account, voti e altri gruppi rimangono salvati.`)) { sg.value = gid; return; }
+          call({ group_id: to?.id ?? null }, to ? `Gruppo aggiornato per ${m.name}` : `${m.name} rimosso da ${m.G.group.name}`, () => sg.value = gid);
+        };
         sr.onchange = () => call({ role: sr.value }, `${m.name} ora è ${ROLE_L[sr.value].toLowerCase()}`, () => sr.value = m.role);
         $$("[data-a]", tr).forEach(b => b.onclick = async () => {
           try {
@@ -840,7 +1294,7 @@ function settingsModal(tab = "members") {
         const q = $("#rsq", sb).value.trim().toLowerCase();
         const list = all.filter(r => !q || (r.name + " " + (r.city || "")).toLowerCase().includes(q));
         $("#rcnt", sb).textContent = q ? `${list.length}/${all.length}` : all.length;
-        $("#rsl", sb).innerHTML = list.map(r => `<div class="mrow" style="cursor:pointer" data-r="${r.id}"><span class="grow">${esc(r.name)} <span class="tag">${typeLabel(r.type)}</span>${r.lat == null ? ' <span class="tag g">senza posizione</span>' : ""}</span><b>${r.n ? fmt(r.experience) + ' <span class="star">★</span>' : "–"}</b>
+        $("#rsl", sb).innerHTML = list.map(r => `<div class="mrow" style="cursor:pointer" data-r="${r.id}"><span class="grow">${esc(r.name)} <span class="tag">${esc(typeLabels(r))}</span>${r.lat == null ? ' <span class="tag g">senza posizione</span>' : ""}</span><b>${r.n ? fmt(r.experience) + ' <span class="star">★</span>' : "–"}</b>
           ${isAdmin() ? `<button class="ibtn danger" data-del="${r.id}" title="Elimina ristorante e voti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>` : ""}</div>`).join("") || '<div class="empty">Nessun ristorante trovato.</div>';
         $$("[data-r]", sb).forEach(x => x.onclick = e => { if (e.target.closest("[data-del]")) return; close(); restaurantModal(+x.dataset.r); });
         $$("[data-del]", sb).forEach(btn => btn.onclick = e => {
@@ -858,6 +1312,46 @@ function settingsModal(tab = "members") {
       };
       $("#rsq", sb).oninput = draw; draw();
     }
+    if (k === "tags") {
+      await reload(false);
+      sb.innerHTML = `<h4>Tag · ${esc(S.G.group.name)}</h4>
+        ${isGuest() ? "" : '<form id="tagForm" class="row"><input class="inp" name="tag" placeholder="Nome del nuovo tag" maxlength="32" aria-label="Nome del nuovo tag" required><button class="btn" type="submit">+ Nuovo tag</button></form>'}
+        <div class="msg err" id="tagError" role="alert"></div><div id="tagList"></div>`;
+      const draw = () => {
+        $("#tagList", sb).innerHTML = cuisines().map(([tag, name]) => {
+          const count = S.G.restaurants.filter(r => tagsOf(r).includes(tag)).length;
+          return `<div class="mrow"><span class="grow"><b>${esc(name)}</b> <span class="hint">${count} ristoranti</span></span>${isGuest() ? "" : `<button class="btn sm danger" data-tag="${esc(tag)}">Elimina</button>`}</div>`;
+        }).join("") || '<p class="hint">Nessun tag disponibile.</p>';
+        $$("[data-tag]", sb).forEach(button => button.onclick = () => {
+          const tag = button.dataset.tag, count = S.G.restaurants.filter(r => tagsOf(r).includes(tag)).length;
+          const gid = S.gid;
+          const dialog = modal(`<h3>Eliminare “${esc(typeLabel(tag))}”?</h3>
+            <p class="sub">Il tag verrà eliminato dal gruppo e rimosso da ${count} ristoranti. I ristoranti e i voti rimarranno salvati.</p>
+            <div class="msg err" role="alert"></div><div class="row"><button class="btn ghost">Annulla</button><button class="btn danger">Elimina</button></div>`, "small");
+          $(".ghost", dialog.el).onclick = dialog.close;
+          $(".danger", dialog.el).onclick = async e => {
+            e.target.disabled = true;
+            try {
+              await api(`/g/${gid}/cuisines`, "DELETE", { tag, count });
+              if (S.ftype === tag) S.ftype = "";
+              await reload(); draw(); dialog.close(); toast("Tag eliminato");
+            } catch (x) { $(".err", dialog.el).textContent = x.message; e.target.disabled = false; }
+          };
+        });
+      };
+      draw();
+      const form = $("#tagForm", sb);
+      if (form) form.onsubmit = async e => {
+        e.preventDefault();
+        const button = $("button", form); button.disabled = true;
+        $("#tagError", sb).textContent = "";
+        try {
+          await api(`/g/${S.gid}/cuisines`, "POST", { tag: form.elements.tag.value });
+          await reload(); draw(); form.reset(); toast("Tag salvato");
+        } catch (x) { $("#tagError", sb).textContent = x.message; }
+        finally { button.disabled = false; }
+      };
+    }
     if (k === "link") {
       const url = `${location.origin}/join/${S.G.group.code}`;
       sb.innerHTML = `<h4>Link di condivisione</h4><p class="sub">Condividi questo indirizzo con il gruppo. Chi lo apre si registra e entra con la password del gruppo.</p>
@@ -870,8 +1364,12 @@ function settingsModal(tab = "members") {
         <label class="f">Nuova password</label><input class="inp" id="aw" type="password" placeholder="lascia vuoto per non cambiarla">
         <div class="row" style="margin-top:16px"><button class="btn" id="as">Salva</button><button class="btn danger" id="al">Esci dal gruppo</button></div><div id="pushbox" style="margin-top:26px;padding-top:18px;border-top:1px solid var(--line)"></div>`;
       pushPanel($("#pushbox", sb));
+      if (S.me.super_admin) {
+        $("#al", sb).hidden = true;
+        $("#al", sb).classList.add("hidden");
+      }
       $("#as", sb).onclick = async () => { try { const r = await api("/me", "PATCH", { phone: $("#ap", sb).value, password: $("#aw", sb).value }); S.me = r.user; toast("Salvato"); } catch (x) { toast(x.message); } };
-      $("#al", sb).onclick = async () => { if (confirm("Uscire dal gruppo?")) { await api(`/g/${S.gid}/leave`, "POST"); close(); await refreshMe(); S.gid = null; S.G = null; location.hash = "#/"; } };
+      $("#al", sb).onclick = async () => { if (await confirmAction("Uscire dal gruppo?")) { await api(`/g/${S.gid}/leave`, "POST"); close(); await refreshMe(); S.gid = null; S.G = null; location.hash = "#/"; } };
     }
   };
   const safeShow = k => show(k).catch(x => { $("#sb", el).innerHTML = `<div class="empty">Impossibile caricare i dati: ${esc(x.message)}.<br>Controlla che il server FoodCrew sia acceso e ricarica la pagina.</div>`; });
@@ -885,7 +1383,7 @@ async function guestPage(token) {
   const r = d.restaurant;
   $("#app").innerHTML = `<div class="center"><div class="auth" style="max-width:600px"><div class="logo">${LOGO()}</div>
     <div class="modal" style="box-shadow:var(--shadow)"><div class="kicker">Invito al voto · ${esc(d.group.name)} ${d.poll.open ? `· <span class="countdown">aperta</span>` : ""}</div>
-    <h3>Com'è andata?</h3><p class="sub" style="margin:0">${esc(r.name)} · ${typeLabel(r.type)}${r.city ? " · " + esc(r.city) : ""}</p>
+    <h3>Com'è andata?</h3><p class="sub" style="margin:0">${esc(r.name)} · ${esc(typeLabels(r))}${r.city ? " · " + esc(r.city) : ""}</p>
     ${d.poll.open ? `<label class="f">Il tuo nome</label><input class="inp" id="gn" value="${esc(localStorage.fcGuest || "")}" placeholder="Come ti chiami?">${voteFields()}
       <div class="msg err" id="ve"></div><button class="btn lg" id="vs" style="margin-top:22px">Pubblica recensione</button>` : '<p class="msg err">Questa votazione è chiusa.</p>'}
     </div><p style="text-align:center"><a href="/">Fai parte del gruppo? Accedi</a></p></div></div>`;

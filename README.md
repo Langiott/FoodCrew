@@ -77,7 +77,7 @@ Ogni votazione mostra quanti voti mancano. Ogni invitato è un pallino: verde se
 1. Si scrive il nome del ristorante e si preme **Apri Google Maps**.
 2. Su Google Maps si preme **Condividi → Copia link**.
 3. Si incolla il link e si preme **Associa**. La posizione esatta finisce sulla mappa.
-4. Si scelgono gli invitati.
+4. FoodCrew invita tutti i membri presenti nel gruppo. La votazione rimane aperta fino all’ultimo voto, senza scadenza.
 
 ![Nuova votazione](docs/screenshots/nuova-votazione.png)
 
@@ -100,7 +100,7 @@ Lo storico di tutti i voti. Si può filtrare per singolo ristorante.
 
 | Ruolo | Cosa può fare |
 |---|---|
-| **Admin** (anche più di uno) | crea votazioni, sceglie chi invitare, aggiunge persone, chiude o elimina votazioni, gestisce membri e ristoranti |
+| **Admin** (anche più di uno) | crea ed elimina votazioni, aggiunge persone, gestisce membri e ristoranti |
 | **Membro** | compare nel gruppo, vota quando è invitato, aggiunge ristoranti alla lista |
 | **Ospite** | vota da un link condiviso inserendo solo il proprio nome, senza account |
 

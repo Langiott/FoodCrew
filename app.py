@@ -14,7 +14,6 @@ except Exception:
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("FOODCREW_DB", os.path.join(BASE, "foodcrew.db"))
-POLL_DAYS = 3
 UA = "FoodCrew/1.0 (group restaurant ranking)"
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="/static")
@@ -22,7 +21,8 @@ _key_file = os.path.join(BASE, ".secret_key")
 if not os.path.exists(_key_file):
     with open(_key_file, "w") as f:
         f.write(secrets.token_hex(32))
-app.secret_key = open(_key_file).read().strip()
+with open(_key_file) as secret:
+    app.secret_key = secret.read().strip()
 app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(days=365), SESSION_COOKIE_SAMESITE="Lax")
 
 SCHEMA = """
@@ -34,8 +34,26 @@ CREATE TABLE IF NOT EXISTS groups(
   lat REAL, lng REAL, pw_hash TEXT NOT NULL, code TEXT UNIQUE, created TEXT);
 CREATE TABLE IF NOT EXISTS memberships(
   user_id INTEGER, group_id INTEGER, role TEXT DEFAULT 'member', PRIMARY KEY(user_id, group_id));
+CREATE TABLE IF NOT EXISTS super_admins(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
+  display_name TEXT NOT NULL);
+CREATE VIEW IF NOT EXISTS account_names AS
+  SELECT u.id, COALESCE(s.display_name || ' SuperAdmin', u.name) AS name,
+         s.display_name AS alias, (s.user_id IS NOT NULL) AS super_admin
+  FROM users u LEFT JOIN super_admins s ON s.user_id=u.id;
+CREATE TRIGGER IF NOT EXISTS protect_super_admin BEFORE DELETE ON users
+WHEN EXISTS (SELECT 1 FROM super_admins WHERE user_id=OLD.id)
+BEGIN SELECT RAISE(ABORT, 'Super Admin protetto'); END;
+CREATE TRIGGER IF NOT EXISTS prevent_super_membership BEFORE INSERT ON memberships
+WHEN EXISTS (SELECT 1 FROM super_admins WHERE user_id=NEW.user_id)
+BEGIN SELECT RAISE(ABORT, 'Super Admin esterno ai gruppi'); END;
+CREATE TABLE IF NOT EXISTS hidden_cuisines(
+  group_id INTEGER, tag TEXT, PRIMARY KEY(group_id, tag));
+CREATE TABLE IF NOT EXISTS cuisine_catalog(
+  group_id INTEGER, tag TEXT, PRIMARY KEY(group_id, tag));
 CREATE TABLE IF NOT EXISTS restaurants(
   id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT DEFAULT 'altro',
+  tags TEXT,
   city TEXT, address TEXT, lat REAL, lng REAL, approx INTEGER DEFAULT 0, maps_url TEXT,
   tripadvisor TEXT, proposed_by TEXT, geo_done INTEGER DEFAULT 0, created TEXT);
 CREATE TABLE IF NOT EXISTS polls(
@@ -74,6 +92,9 @@ def init_db():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA)
     cols = {r[1] for r in c.execute("PRAGMA table_info(restaurants)")}
+    if "tags" not in cols:
+        c.execute("ALTER TABLE restaurants ADD COLUMN tags TEXT")
+        c.execute("UPDATE restaurants SET tags=type WHERE tags IS NULL OR tags='' ")
     if "image" not in cols:
         c.execute("ALTER TABLE restaurants ADD COLUMN image TEXT")
         c.execute("ALTER TABLE restaurants ADD COLUMN img_done INTEGER DEFAULT 0")
@@ -193,30 +214,54 @@ def find_image(maps_url, tripadvisor=None, name=None, city=None):
 def parse_maps_url(url):
     """Estrae nome e coordinate da un link Google Maps (anche short link maps.app.goo.gl)."""
     out = {"name": None, "lat": None, "lng": None, "url": url}
-    final = url
-    page = ""
-    try:
-        final, page = http_get(url)
-    except Exception:
-        pass
-    final = urllib.parse.unquote(final)
-    if "consent.google" in final:  # pagina consenso cookie EU
-        cont = urllib.parse.parse_qs(urllib.parse.urlparse(final).query).get("continue", [final])[0]
-        final = urllib.parse.unquote(cont)
-    for src in (final, urllib.parse.unquote(page[:200000])):
-        m = re.search(r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)", src)
-        if not m:
-            m = re.search(r"@(-?\d+\.\d+),(-?\d+\.\d+)", src)
-        if not m:
-            m = re.search(r"[?&](?:q|query|ll)=(-?\d+\.\d+),\s*(-?\d+\.\d+)", src)
-        if m:
-            out["lat"], out["lng"] = float(m.group(1)), float(m.group(2))
-            break
-    m = re.search(r"/maps/place/([^/@]+)", final)
-    if m:
-        out["name"] = m.group(1).replace("+", " ").strip()
+    final, page = url, ""
+    if urllib.parse.urlsplit(url).hostname in ("maps.app.goo.gl", "goo.gl", "share.google", "g.co"):
+        try:
+            final, page = http_get(url, timeout=6)
+        except Exception:
+            pass
+    if "consent.google" in final:
+        final = urllib.parse.parse_qs(urllib.parse.urlsplit(final).query).get("continue", [url])[0]
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(final).query)
+    query = next((params[k][0] for k in ("query", "q", "destination", "ll") if k in params), "")
+    path = urllib.parse.unquote_plus(urllib.parse.urlsplit(final).path)
+    place = re.search(r"/maps/(?:place|search)/([^/@]+)", path)
+    point = r"(-?\d+(?:\.\d+)?)"
+    for src, pattern in [(urllib.parse.unquote(final), "!3d"+point+"!4d"+point),
+                         (query, r"^(?:loc:)?"+point+r",\s*"+point),
+                         (urllib.parse.unquote(page[:200000]), "!3d"+point+"!4d"+point),
+                         (path, "@"+point+","+point)]:
+        match = re.search(pattern, src)
+        if match:
+            lat, lng = map(float, match.groups())
+            if abs(lat) <= 90 and abs(lng) <= 180:
+                out.update(lat=lat, lng=lng)
+                break
+    label = place[1] if place else query
+    if label and not re.match(r"^(?:loc:)?-?\d+(?:\.\d+)?,|^place_id:", label):
+        out["name"] = label.split(",")[0].strip()
+        if out["lat"] is None:
+            hit = nominatim(label)
+            if hit:
+                out.update(lat=hit[0], lng=hit[1], address=hit[2])
+    # I link condivisi da Maps spesso non espongono l'indirizzo nell'URL:
+    # ricaviamo la città dalle coordinate, con un fallback sul testo della pagina.
+    if out["lat"] is not None:
+        try:
+            rev = "https://nominatim.openstreetmap.org/reverse?" + urllib.parse.urlencode({
+                "lat": out["lat"], "lon": out["lng"], "format": "json", "zoom": 18,
+                "addressdetails": 1, "accept-language": "it"})
+            _, txt = http_get(rev)
+            addr = json.loads(txt).get("address", {})
+            out["city"] = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("municipality")
+            out["address"] = json.loads(txt).get("display_name")
+        except Exception:
+            pass
+    if not out.get("name"):
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', page, re.I)
+        if m: out["name"] = re.sub(r"\s+-\s+Google Maps$", "", m.group(1)).strip()
     out["url"] = url
-    out["image"] = fetch_image(final if final.startswith("http") else url) or fetch_image(url)
+    out["image"] = None  # Ricerca foto in background
     return out
 
 
@@ -292,15 +337,18 @@ def vapid_keys():
                                                      serialization.PublicFormat.UncompressedPoint))
         with open(_vapid_file, "w") as f:
             json.dump({"private_pem": priv, "public": pub}, f)
-    return json.load(open(_vapid_file))
+    with open(_vapid_file) as file:
+        return json.load(file)
 
 
-def push_to(user_ids, title, body_txt, url="/", tag=None):
+def push_to(user_ids, title, body_txt, url="/", tag=None, *, test_endpoint=None):
     """Invia una notifica 'classica' ai dispositivi degli utenti (in background, non blocca la richiesta)."""
     ids = sorted({int(u) for u in user_ids if u})
     if not ids:
         return
     subs = rows(f"SELECT id,endpoint,p256dh,auth FROM push_subs WHERE user_id IN ({','.join('?' * len(ids))})", *ids)
+    if test_endpoint is not None:
+        subs = [s for s in subs if s["endpoint"] == test_endpoint]
     if not subs:
         return
     payload = json.dumps({"title": title, "body": body_txt, "url": url, "tag": tag})
@@ -314,11 +362,12 @@ def push_to(user_ids, title, body_txt, url="/", tag=None):
         except Exception as e:
             print("push non disponibile:", e)
             return
-        dead = []
+        dead, sent = [], 0
         for sub in subs:
             try:
                 webpush({"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
-                        payload, vapid_private_key=vap, vapid_claims={"sub": "mailto:noreply@foodcrew.app"}, ttl=86400)
+                        payload, vapid_private_key=vap, vapid_claims={"sub": "mailto:noreply@foodcrew.app"}, ttl=86400, timeout=10)
+                sent += 1
             except WebPushException as e:
                 code = getattr(e.response, "status_code", None)
                 if code in (404, 410):  # iscrizione scaduta: la tolgo
@@ -332,14 +381,22 @@ def push_to(user_ids, title, body_txt, url="/", tag=None):
             c.executemany("DELETE FROM push_subs WHERE id=?", [(d,) for d in dead])
             c.commit()
             c.close()
+        return sent
 
+    if test_endpoint is not None:
+        return run()
     threading.Thread(target=run, daemon=True).start()
 
 
 # ---------------------------------------------------------------- auth helpers
 def current_user():
     uid = session.get("uid")
-    return one("SELECT id,name,phone,avatar FROM users WHERE id=?", uid) if uid else None
+    return one("""SELECT u.id,a.name,u.phone,u.avatar,a.super_admin
+                  FROM users u JOIN account_names a ON a.id=u.id WHERE u.id=?""", uid) if uid else None
+
+
+def reserved_account(name):
+    return one("SELECT 1 FROM account_names WHERE super_admin AND name=? COLLATE NOCASE", name)
 
 
 def login_required(f):
@@ -358,9 +415,22 @@ def group_access(admin=False):
         @wraps(f)
         @login_required
         def w(gid, *a, **k):
+            if g.user["super_admin"]:
+                if not one("SELECT 1 FROM groups WHERE id=?", gid):
+                    return err("Gruppo non trovato", 404)
+                g.role = "admin"
+                return f(gid, *a, **k)
             m = one("SELECT role FROM memberships WHERE user_id=? AND group_id=?", g.user["id"], gid)
             if not m:
-                return err("Non fai parte di questo gruppo", 403)
+                # Un utente di un altro gruppo può accedere solo alla votazione
+                # per cui è stato invitato, senza diventare membro del gruppo.
+                if request.endpoint not in ("group_state", "member_vote") or not one(
+                        """SELECT 1 FROM poll_invites i JOIN polls p ON p.id=i.poll_id
+                           WHERE i.user_id=? AND p.group_id=?""", g.user["id"], gid):
+                    return err("Non fai parte di questo gruppo", 403)
+                g.external = True
+                g.role = "guest"
+                return f(gid, *a, **k)
             if admin and m["role"] != "admin":
                 return err("Solo gli admin possono farlo", 403)
             g.role = m["role"]
@@ -370,7 +440,7 @@ def group_access(admin=False):
 
 
 def poll_open(p):
-    return not p["closed"]  # resta aperta finché non votano tutti gli invitati (o la chiude un admin)
+    return not p["closed"]
 
 
 def close_expired():
@@ -428,10 +498,21 @@ def push_unsubscribe():
     return jsonify(ok=True)
 
 
+@app.post("/api/push/status")
+@login_required
+def push_status():
+    return jsonify(active=bool(one("SELECT id FROM push_subs WHERE user_id=? AND endpoint=?",
+                                   g.user["id"], body().get("endpoint"))))
+
+
 @app.post("/api/push/test")
 @login_required
 def push_test():
-    push_to([g.user["id"]], "FoodCrew 🍽", "Le notifiche funzionano! Ti avviseremo per le nuove votazioni.", "/")
+    endpoint = body().get("endpoint")
+    if not endpoint:
+        return err("Attiva le notifiche su questo dispositivo")
+    if not push_to([g.user["id"]], "FoodCrew 🍽", "Le notifiche funzionano!", test_endpoint=endpoint):
+        return err("Prova non riuscita. Controlla la connessione e riattiva le notifiche.", 502)
     return jsonify(ok=True)
 
 
@@ -442,7 +523,7 @@ def register():
     name, pw = (b.get("name") or "").strip(), b.get("password") or ""
     if len(name) < 2 or len(pw) < 4:
         return err("Nome (min 2) e password (min 4 caratteri) obbligatori")
-    if one("SELECT id FROM users WHERE name=?", name):
+    if reserved_account(name) or one("SELECT id FROM users WHERE name=?", name):
         return err("Nome utente già in uso")
     cur = db().execute("INSERT INTO users(name,phone,pw_hash,created) VALUES(?,?,?,?)",
                        (name, (b.get("phone") or "").strip(), generate_password_hash(pw), now()))
@@ -452,13 +533,32 @@ def register():
     return me()
 
 
+@app.post("/api/login/suggestions")
+def login_suggestions():
+    prefix = (body().get("prefix") or "").strip()
+    if len(prefix) < 3 or not any(c.isalpha() for c in prefix):
+        return jsonify(names=[])
+    matches = rows("""SELECT DISTINCT name COLLATE NOCASE AS label FROM account_names
+        WHERE substr(name,1,length(?)) = ? COLLATE NOCASE
+        ORDER BY label LIMIT 6""", prefix, prefix)
+    return jsonify(names=[m["label"] for m in matches])
+
+
 @app.post("/api/login")
 def login():
     b = body()
     ident = (b.get("name") or "").strip()
-    u = one("SELECT * FROM users WHERE name=? OR (phone!='' AND phone=?)", ident, ident)
-    if not u or not check_password_hash(u["pw_hash"], b.get("password") or ""):
+    candidates = rows("""SELECT u.id,u.pw_hash FROM users u
+        JOIN account_names a ON a.id=u.id
+        WHERE u.name=? OR a.name=? COLLATE NOCASE OR a.alias=? COLLATE NOCASE
+        ORDER BY (u.name=?) DESC, a.super_admin""", ident, ident, ident, ident)
+    if not candidates and ident:
+        candidates = rows("SELECT id,pw_hash FROM users WHERE phone=? LIMIT 1", ident)
+    # In caso di password uguali prevale il nome di accesso esatto.
+    matches = [u for u in candidates if check_password_hash(u["pw_hash"], b.get("password") or "")]
+    if not matches:
         return err("Credenziali non valide", 401)
+    u = matches[0]
     session.permanent = True
     session["uid"] = u["id"]
     return me()
@@ -475,11 +575,21 @@ def me():
     u = current_user()
     if not u:
         return jsonify(user=None)
-    groups = rows("""SELECT gr.id,gr.name,gr.city,gr.description,gr.created,m.role,
+    groups = rows("""SELECT gr.id,gr.name,gr.city,gr.description,gr.created,
+        CASE WHEN ? THEN 'admin' ELSE m.role END AS role,
         (SELECT COUNT(*) FROM memberships x WHERE x.group_id=gr.id) members,
         (SELECT COUNT(*) FROM restaurants x WHERE x.group_id=gr.id) restaurants,
         (SELECT COUNT(*) FROM votes x WHERE x.group_id=gr.id) votes
-        FROM groups gr JOIN memberships m ON m.group_id=gr.id WHERE m.user_id=? ORDER BY gr.name""", u["id"])
+        FROM groups gr LEFT JOIN memberships m ON m.group_id=gr.id AND m.user_id=?
+        WHERE ? OR m.user_id IS NOT NULL ORDER BY gr.name""", u["super_admin"], u["id"], u["super_admin"])
+    u["invitations"] = [] if u["super_admin"] else rows("""
+        SELECT gr.id,gr.name,COUNT(*) AS total FROM poll_invites i
+        JOIN polls p ON p.id=i.poll_id JOIN groups gr ON gr.id=p.group_id
+        WHERE i.user_id=? AND p.closed=0 AND NOT EXISTS (
+            SELECT 1 FROM memberships m WHERE m.user_id=i.user_id AND m.group_id=gr.id)
+        GROUP BY gr.id ORDER BY gr.name""", u["id"])
+    u["global_members"] = rows("""SELECT a.id,a.name,u.avatar FROM account_names a
+        JOIN users u ON u.id=a.id WHERE a.super_admin""")
     return jsonify(user=u, groups=groups)
 
 
@@ -516,7 +626,8 @@ def create_group():
     cur = db().execute("INSERT INTO groups(name,city,lat,lng,pw_hash,code,created,description) VALUES(?,?,?,?,?,?,?,?)",
                        (name, city, ll and ll[0], ll and ll[1], generate_password_hash(pw), secrets.token_urlsafe(6), now(),
                         (b.get("description") or "").strip()))
-    db().execute("INSERT INTO memberships VALUES(?,?,'admin')", (g.user["id"], cur.lastrowid))
+    if not g.user["super_admin"]:
+        db().execute("INSERT INTO memberships VALUES(?,?,'admin')", (g.user["id"], cur.lastrowid))
     db().commit()
     return jsonify(id=cur.lastrowid)
 
@@ -530,6 +641,8 @@ def join_info(code):
 @app.post("/api/groups/join")
 @login_required
 def join_group():
+    if g.user["super_admin"]:
+        return err("Il Super Admin ha già accesso a tutti i gruppi", 403)
     b = body()
     gr = one("SELECT * FROM groups WHERE code=?", b.get("code")) if b.get("code") else \
         one("SELECT * FROM groups WHERE name=?", (b.get("name") or "").strip())
@@ -565,6 +678,8 @@ def update_group(gid):
 @app.post("/api/g/<int:gid>/leave")
 @group_access()
 def leave_group(gid):
+    if g.user["super_admin"]:
+        return err("Il Super Admin non è un membro del gruppo", 403)
     db().execute("DELETE FROM memberships WHERE user_id=? AND group_id=?", (g.user["id"], gid))
     db().commit()
     return jsonify(ok=True)
@@ -578,26 +693,45 @@ def group_state(gid):
     members = rows("""SELECT u.id,u.name,u.avatar,m.role FROM users u JOIN memberships m ON m.user_id=u.id
                       WHERE m.group_id=? ORDER BY u.name""", gid)
     rests = rows("SELECT * FROM restaurants WHERE group_id=? ORDER BY name", gid)
-    votes = rows("""SELECT v.*, COALESCE(u.name, v.guest_name) AS author, u.avatar AS author_avatar, (v.user_id IS NULL) AS guest
-                    FROM votes v LEFT JOIN users u ON u.id=v.user_id WHERE v.group_id=?
+    votes = rows("""SELECT v.*, COALESCE(a.name, v.guest_name) AS author, u.avatar AS author_avatar, (v.user_id IS NULL) AS guest
+                    FROM votes v LEFT JOIN users u ON u.id=v.user_id LEFT JOIN account_names a ON a.id=u.id WHERE v.group_id=?
                     ORDER BY COALESCE(v.updated,v.created) DESC""", gid)
     polls = rows("SELECT * FROM polls WHERE group_id=? ORDER BY created DESC", gid)
     inv = rows("""SELECT pi.poll_id, pi.user_id FROM poll_invites pi JOIN polls p ON p.id=pi.poll_id
                   WHERE p.group_id=?""", gid)
+    if g.get("external"):
+        gr = {"id": gid, "name": gr["name"], "lat": None, "lng": None}
+        allowed = {i["poll_id"] for i in inv if i["user_id"] == g.user["id"]}
+        polls = [p for p in polls if p["id"] in allowed]
+        votes = [v for v in votes if v["poll_id"] in allowed]
+        rests = [r for r in rests if r["id"] in {p["restaurant_id"] for p in polls}]
+        inv = [i for i in inv if i["poll_id"] in allowed]
+        members = []
+    known = {m["id"] for m in members}
+    for uid in {i["user_id"] for i in inv} - known:
+        person = one("SELECT id,name,'guest' role FROM account_names WHERE id=?", uid)
+        if person:
+            person["external"] = True
+            members.append(person)
     for r in rests:
         r["distance"] = haversine(gr["lat"], gr["lng"], r["lat"], r["lng"])
     for p in polls:
         p["open"] = poll_open(p)
         p["invited"] = [i["user_id"] for i in inv if i["poll_id"] == p["id"]]
-        if g.role != "admin":
-            p["token"] = p["token"] if p["open"] else None
-    return jsonify(group=gr, role=g.role, me=g.user, members=members, restaurants=rests, votes=votes, polls=polls)
+        if not p["open"] or (g.role != "admin" and g.user["id"] not in p["invited"]):
+            p["token"] = None
+    hidden = [] if g.get("external") else [r["tag"] for r in rows("SELECT tag FROM hidden_cuisines WHERE group_id=?", gid)]
+    return jsonify(group=gr, role=g.role, me=g.user, members=members, restaurants=rests, votes=votes, polls=polls,
+                   hidden_cuisines=hidden,
+                   cuisine_catalog=[] if g.get("external") else [r["tag"] for r in rows("SELECT tag FROM cuisine_catalog WHERE group_id=? ORDER BY tag", gid)])
 
 
 # ---------------------------------------------------------------- members (admin)
 @app.patch("/api/g/<int:gid>/members/<int:uid>")
 @group_access(admin=True)
 def update_member(gid, uid):
+    if not one("SELECT 1 FROM memberships WHERE user_id=? AND group_id=?", uid, gid):
+        return err("Membro non trovato", 404)
     b = body()
     if b.get("role") in ROLES:
         if b["role"] != "admin" and uid == g.user["id"] and \
@@ -607,14 +741,22 @@ def update_member(gid, uid):
     if b.get("name"):
         n = b["name"].strip()
         ex = one("SELECT id FROM users WHERE name=? AND id!=?", n, uid)
-        if ex:
+        if ex or reserved_account(n):
             return err("Nome già in uso")
         db().execute("UPDATE users SET name=? WHERE id=?", (n, uid))
     if b.get("password"):
         db().execute("UPDATE users SET pw_hash=? WHERE id=?", (generate_password_hash(b["password"]), uid))
-    if b.get("group_id") and int(b["group_id"]) != gid:  # sposta il membro in un altro gruppo
+    if "group_id" in b and b["group_id"] is None:
+        cur = one("SELECT role FROM memberships WHERE user_id=? AND group_id=?", uid, gid)
+        if cur["role"] == "admin" and not g.user["super_admin"] and one(
+                "SELECT COUNT(*) n FROM memberships WHERE group_id=? AND role='admin'", gid)["n"] < 2:
+            return err("Deve restare almeno un admin nel gruppo", 409)
+        db().execute("DELETE FROM memberships WHERE user_id=? AND group_id=?", (uid, gid))
+    elif b.get("group_id") and int(b["group_id"]) != gid:  # sposta il membro in un altro gruppo
         to = int(b["group_id"])
-        if not one("SELECT 1 FROM memberships WHERE user_id=? AND group_id=?", g.user["id"], to):
+        if not one("SELECT 1 FROM groups WHERE id=?", to):
+            return err("Gruppo non trovato", 404)
+        if not g.user["super_admin"] and not one("SELECT 1 FROM memberships WHERE user_id=? AND group_id=?", g.user["id"], to):
             return err("Puoi spostare i membri solo nei tuoi gruppi", 403)
         cur = one("SELECT role FROM memberships WHERE user_id=? AND group_id=?", uid, gid)
         if cur and cur["role"] == "admin" and \
@@ -635,8 +777,12 @@ def add_member(gid):
     role = b.get("role") if b.get("role") in ROLES else "member"
     if len(name) < 2:
         return err("Nome obbligatorio (min 2 caratteri)")
+    if reserved_account(name):
+        return err("Account riservato", 403)
     u = one("SELECT id FROM users WHERE name=?", name)
     if u:
+        if one("SELECT 1 FROM super_admins WHERE user_id=?", u["id"]):
+            return err("Account riservato", 403)
         if one("SELECT 1 FROM memberships WHERE user_id=? AND group_id=?", u["id"], gid):
             return err(f"{name} è già nel gruppo")
         uid = u["id"]
@@ -654,6 +800,8 @@ def add_member(gid):
 @app.delete("/api/g/<int:gid>/members/<int:uid>")
 @group_access(admin=True)
 def remove_member(gid, uid):
+    if one("SELECT 1 FROM super_admins WHERE user_id=?", uid):
+        return err("Super Admin protetto", 403)
     if uid == g.user["id"]:
         return err("Non puoi rimuovere te stesso")
     if one("SELECT 1 FROM memberships WHERE group_id=? AND user_id=? AND role='admin'", gid, uid):
@@ -674,14 +822,75 @@ def no_guest():
     return err("Gli ospiti possono solo vedere e votare", 403) if g.role == "guest" else None
 
 
-TYPES = {"carne", "pesce", "burger", "pizza", "misto", "altro"}
+def cuisine_tags(b):
+    values = b.get("tags", [b["type"]] if b.get("type") else [])
+    if not isinstance(values, list) or len(values) > 30:
+        raise ValueError
+    tags = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError
+        tag = " ".join(value.lower().split())
+        if not re.fullmatch(r"[\w '&+/-]{1,32}", tag):
+            raise ValueError
+        if tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def saved_cuisines(gid, tags):
+    if not tags and not one("SELECT 1 FROM hidden_cuisines WHERE group_id=? AND tag='altro'", gid):
+        return ["altro"]
+    db().executemany("DELETE FROM hidden_cuisines WHERE group_id=? AND tag=?", [(gid, t) for t in tags])
+    db().executemany("INSERT OR IGNORE INTO cuisine_catalog VALUES(?,?)", [(gid, t) for t in tags])
+    return tags
+
+
+@app.post("/api/g/<int:gid>/cuisines")
+@group_access()
+def create_cuisine(gid):
+    if no_guest():
+        return no_guest()
+    try:
+        tag, = cuisine_tags({"tags": [body().get("tag")]})
+    except ValueError:
+        return err("Tag non valido (massimo 32 caratteri)")
+    saved_cuisines(gid, [tag])
+    db().commit()
+    return jsonify(ok=True, tag=tag)
+
+
+@app.delete("/api/g/<int:gid>/cuisines")
+@group_access()
+def delete_cuisine(gid):
+    if no_guest():
+        return no_guest()
+    try:
+        tag, = cuisine_tags({"tags": [body().get("tag")]})
+    except ValueError:
+        return err("Tag non valido")
+    db().execute("INSERT OR IGNORE INTO hidden_cuisines VALUES(?,?)", (gid, tag))
+    changes = []
+    for r in rows("SELECT id,tags,type FROM restaurants WHERE group_id=?", gid):
+        tags = (r["tags"] or r["type"] or "").split(",")
+        if tag in tags:
+            remaining = [t for t in tags if t != tag]
+            changes.append((",".join(remaining), remaining[0] if remaining else "", r["id"]))
+    if len(changes) != body().get("count"):
+        db().rollback()
+        return err("La lista è cambiata. Ricarica la pagina e riprova.", 409)
+    db().executemany("UPDATE restaurants SET tags=?,type=? WHERE id=?", changes)
+    db().execute("DELETE FROM cuisine_catalog WHERE group_id=? AND tag=?", (gid, tag))
+    db().commit()
+    return jsonify(ok=True)
 
 
 @app.post("/api/resolve")
 @login_required
 def resolve():
-    url = (body().get("url") or "").strip()
-    if not re.match(r"^https?://", url):
+    match = re.search(r"https?://[^\s<>]+", str(body().get("url") or ""), re.I)
+    url = match[0].rstrip(".,;)") if match else ""
+    if not re.match(r"^https?://(?:(?:maps\.app\.goo\.gl|goo\.gl|share\.google|g\.co|maps\.google\.(?:com|it))/|(?:www\.)?google\.(?:com|it)/maps(?:[/?]|$))", url, re.I):
         return err("Incolla un link valido di Google Maps")
     info = parse_maps_url(url)
     if info["lat"] is None:
@@ -699,7 +908,10 @@ def add_restaurant(gid):
     if len(name) < 2:
         return err("Nome ristorante obbligatorio")
     b["city"] = cap((b.get("city") or "").strip())
-    t = b.get("type") if b.get("type") in TYPES else "altro"
+    try:
+        tags = cuisine_tags(b)
+    except ValueError:
+        return err("Tag non valido (massimo 32 caratteri)")
     lat, lng = b.get("lat"), b.get("lng")
     approx = 0
     if lat is None:  # nessun link Google: cerca per nome+città su OpenStreetMap
@@ -711,9 +923,11 @@ def add_restaurant(gid):
             lat, lng = r[0], r[1]
             approx = 1
     img = b.get("image") if str(b.get("image") or "").startswith("https://") else None  # altrimenti la cerca il thread in background
-    cur = db().execute("""INSERT INTO restaurants(group_id,name,type,city,lat,lng,maps_url,tripadvisor,proposed_by,geo_done,created,image,img_done)
-                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (gid, name, t, (b.get("city") or "").strip(), lat, lng, b.get("maps_url"),
+    tags = saved_cuisines(gid, tags)
+    t = tags[0] if tags else ""
+    cur = db().execute("""INSERT INTO restaurants(group_id,name,type,tags,city,lat,lng,maps_url,tripadvisor,proposed_by,geo_done,created,image,img_done)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (gid, name, t, ",".join(tags), (b.get("city") or "").strip(), lat, lng, b.get("maps_url"),
                         (b.get("tripadvisor") or "").strip() or None, g.user["name"], 1, now(), img, 1 if img else 0))
     db().execute("UPDATE restaurants SET approx=? WHERE id=?", (approx, cur.lastrowid))
     db().commit()
@@ -729,11 +943,16 @@ def edit_restaurant(gid, rid):
     r = one("SELECT * FROM restaurants WHERE id=? AND group_id=?", rid, gid)
     if not r:
         return err("Non trovato", 404)
-    for k in ("name", "type", "city", "tripadvisor", "maps_url", "lat", "lng"):
+    if "tags" in b or "type" in b:
+        try:
+            tags = cuisine_tags(b)
+        except ValueError:
+            return err("Tag non valido (massimo 32 caratteri)")
+        tags = saved_cuisines(gid, tags)
+        db().execute("UPDATE restaurants SET type=?,tags=? WHERE id=?", (tags[0] if tags else "", ",".join(tags), rid))
+    for k in ("name", "city", "tripadvisor", "maps_url", "lat", "lng"):
         if k in b:
             v = b[k]
-            if k == "type" and v not in TYPES:
-                continue
             if k in ("name", "city") and v:
                 v = cap(v.strip())
             db().execute(f"UPDATE restaurants SET {k}=? WHERE id=?", (v, rid))
@@ -771,27 +990,56 @@ def create_poll(gid):
     r = one("SELECT id FROM restaurants WHERE id=? AND group_id=?", b.get("restaurant_id"), gid)
     if not r:
         return err("Scegli un ristorante della lista")
-    closes = (datetime.now(timezone.utc) + timedelta(days=POLL_DAYS)).isoformat(timespec="seconds")
-    cur = db().execute("INSERT INTO polls(group_id,restaurant_id,created_by,created,closes_at,token) VALUES(?,?,?,?,?,?)",
-                       (gid, r["id"], g.user["id"], now(), closes, secrets.token_urlsafe(8)))
-    _invite(gid, cur.lastrowid, b.get("user_ids") or [])
+    cur = db().execute("INSERT INTO polls(group_id,restaurant_id,created_by,created,token) VALUES(?,?,?,?,?)",
+                       (gid, r["id"], g.user["id"], now(), secrets.token_urlsafe(8)))
+    if not _invite(gid, cur.lastrowid, b.get("user_ids")):
+        db().rollback()
+        return err("Seleziona almeno una persona disponibile per il voto")
     db().commit()
     return jsonify(id=cur.lastrowid)
 
 
+def invite_candidates():
+    # Only genuinely unassigned accounts belong to the separate category.
+    return rows("""SELECT u.id,u.name,m.group_id,gr.name AS group_name FROM account_names u
+        LEFT JOIN memberships m ON m.user_id=u.id
+        LEFT JOIN groups gr ON gr.id=m.group_id
+        WHERE (m.user_id IS NULL OR ? OR m.group_id IN (
+            SELECT group_id FROM memberships WHERE user_id=?))
+        ORDER BY gr.name COLLATE NOCASE,u.name COLLATE NOCASE""", g.user["super_admin"], g.user["id"])
+
+
+@app.get("/api/g/<int:gid>/invite-options")
+@group_access(admin=True)
+def invite_options(gid):
+    groups, ungrouped = {}, []
+    for row in invite_candidates():
+        person = dict(id=row["id"], name=row["name"])
+        key = row["group_id"]
+        if key is None:
+            ungrouped.append(person)
+        else:
+            entry = groups.setdefault(key, dict(id=key, name=row["group_name"], members=[]))
+            entry["members"].append(person)
+    return jsonify(groups=list(groups.values()), ungrouped=ungrouped)
+
+
 def _invite(gid, pid, uids):
-    valid = {m["user_id"] for m in rows("SELECT user_id FROM memberships WHERE group_id=?", gid)}
+    valid = {m["id"] for m in invite_candidates()}
+    if uids is None:
+        uids = [m["user_id"] for m in rows("SELECT user_id FROM memberships WHERE group_id=?", gid)]
+    if not isinstance(uids, list) or not uids or any(type(u) != int or u not in valid for u in uids):
+        return False
     already = {r["user_id"] for r in rows("SELECT user_id FROM poll_invites WHERE poll_id=?", pid)}
-    new = []
-    for u in uids:
-        if int(u) in valid:
-            db().execute("INSERT OR IGNORE INTO poll_invites VALUES(?,?)", (pid, int(u)))
-            if int(u) not in already and int(u) != g.user["id"]:
-                new.append(int(u))
+    new = set(uids) - already
+    db().executemany("INSERT INTO poll_invites VALUES(?,?)", [(pid, u) for u in new])
+    db().commit()
+    new.discard(g.user["id"])
     if new:
         r = one("SELECT r.name FROM polls p JOIN restaurants r ON r.id=p.restaurant_id WHERE p.id=?", pid)
         push_to(new, "Nuova votazione 🗳", f"{g.user['name']} ti invita a votare {r['name'] if r else 'un locale'}",
                 f"/#/g/{gid}/polls", tag=f"poll-{pid}")
+    return True
 
 
 @app.post("/api/g/<int:gid>/polls/<int:pid>/invite")
@@ -800,7 +1048,8 @@ def poll_invite(gid, pid):
     p = one("SELECT * FROM polls WHERE id=? AND group_id=?", pid, gid)
     if not p or not poll_open(p):
         return err("Votazione chiusa")
-    _invite(gid, pid, body().get("user_ids") or [])
+    if not _invite(gid, pid, body().get("user_ids") or []):
+        return err("Invitati non validi")
     db().commit()
     return jsonify(ok=True)
 
@@ -808,9 +1057,30 @@ def poll_invite(gid, pid):
 @app.post("/api/g/<int:gid>/polls/<int:pid>/close")
 @group_access(admin=True)
 def poll_close(gid, pid):
-    db().execute("UPDATE polls SET closed=1,closes_at=? WHERE id=? AND group_id=?", (now(), pid, gid))
-    db().commit()
+    if not finish_poll(gid, pid):
+        return err("La votazione si chiude solo quando tutti hanno votato", 409)
     return jsonify(ok=True)
+
+
+def finish_poll(gid, pid):
+    changed = db().execute("""UPDATE polls SET closed=1,closes_at=? WHERE id=? AND group_id=? AND closed=0
+        AND EXISTS (SELECT 1 FROM poll_invites WHERE poll_id=polls.id)
+        AND NOT EXISTS (
+            SELECT 1 FROM poll_invites i WHERE i.poll_id=polls.id AND NOT EXISTS (
+                SELECT 1 FROM votes v WHERE v.poll_id=i.poll_id AND v.user_id=i.user_id
+            )
+        )""",
+                           (now(), pid, gid)).rowcount
+    db().commit()
+    if not changed:
+        return
+    r = one("""SELECT r.name, AVG(v.experience) e FROM polls p JOIN restaurants r ON r.id=p.restaurant_id
+               LEFT JOIN votes v ON v.poll_id=p.id WHERE p.id=? GROUP BY p.id""", pid)
+    inv = [x["user_id"] for x in rows("SELECT user_id FROM poll_invites WHERE poll_id=?", pid)]
+    if r:
+        result = f"media ★ {r['e']:.1f}" if r["e"] is not None else "nessun voto"
+        push_to(inv, "Votazione conclusa ✅", f"{r['name']}: {result}", f"/#/g/{gid}/polls", tag=f"poll-{pid}")
+    return True
 
 
 @app.delete("/api/g/<int:gid>/polls/<int:pid>")
@@ -864,26 +1134,15 @@ def member_vote(gid, pid):
     p = one("SELECT * FROM polls WHERE id=? AND group_id=?", pid, gid)
     if not p or not poll_open(p):
         return err("La votazione è chiusa")
-    if not one("SELECT 1 x FROM poll_invites WHERE poll_id=? AND user_id=?", pid, g.user["id"]):
-        if g.role != "admin":
-            return err("Non sei stato invitato a questa votazione", 403)
-        db().execute("INSERT OR IGNORE INTO poll_invites VALUES(?,?)", (pid, g.user["id"]))
+    if not g.user["super_admin"] and not one("SELECT 1 x FROM poll_invites WHERE poll_id=? AND user_id=?", pid, g.user["id"]):
+        return err("Non sei stato invitato a questa votazione", 403)
     try:
         v = clean_vote(body())
     except ValueError:
         return err("Il voto esperienza è obbligatorio (0-10)")
     save_vote(p, v, user_id=g.user["id"])
-    left = one("""SELECT COUNT(*) n FROM poll_invites pi WHERE pi.poll_id=? AND NOT EXISTS
-                  (SELECT 1 FROM votes v WHERE v.poll_id=pi.poll_id AND v.user_id=pi.user_id)""", pid)["n"]
-    if left == 0:  # hanno votato tutti: si chiude da sola
-        db().execute("UPDATE polls SET closed=1,closes_at=? WHERE id=?", (now(), pid))
-        db().commit()
-        r = one("""SELECT r.name, AVG(v.experience) e FROM restaurants r JOIN votes v ON v.restaurant_id=r.id
-                   WHERE v.poll_id=? GROUP BY r.id""", pid)
-        inv = [x["user_id"] for x in rows("SELECT user_id FROM poll_invites WHERE poll_id=?", pid)]
-        if r:
-            push_to(inv, "Votazione conclusa ✅", f"{r['name']}: media ★ {r['e']:.1f}", f"/#/g/{gid}/polls", tag=f"poll-{pid}")
-    return jsonify(ok=True, closed=left == 0)
+    finish_poll(gid, pid)
+    return jsonify(ok=True, closed=bool(one("SELECT closed FROM polls WHERE id=?", pid)["closed"]))
 
 
 @app.get("/api/guest/<token>")
@@ -892,7 +1151,7 @@ def guest_info(token):
     p = one("SELECT * FROM polls WHERE token=?", token)
     if not p:
         return err("Link non valido", 404)
-    r = one("SELECT id,name,type,city,lat,lng,maps_url,tripadvisor FROM restaurants WHERE id=?", p["restaurant_id"])
+    r = one("SELECT id,name,type,tags,city,lat,lng,maps_url,tripadvisor FROM restaurants WHERE id=?", p["restaurant_id"])
     gr = one("SELECT name FROM groups WHERE id=?", p["group_id"])
     return jsonify(poll=dict(id=p["id"], closes_at=p["closes_at"], open=poll_open(p), group_id=p["group_id"]),
                    restaurant=r, group=gr)
