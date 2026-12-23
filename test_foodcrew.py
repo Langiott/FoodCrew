@@ -77,6 +77,20 @@ class FoodCrewTest(unittest.TestCase):
             for url in ["Da Luigi https://maps.app.goo.gl/example", "https://maps.google.com/?q=Da+Luigi%2C+Roma"]:
                 info = client.post("/api/resolve", json={"url": url}).get_json()
                 self.assertEqual((info["name"], info["city"], info["lat"]), ("Da Luigi", "Roma", 41.9))
+        page = '[null,null,42.99,13.86],"0x1:0x2","Borgo \\"Antico\\""'
+        with patch.object(app, "http_get", side_effect=OSError("403")), patch.object(app, "google_search", return_value=page) as search:
+            blocked = dict(url="https://maps.app.goo.gl/example")
+            plain = client.post("/api/resolve", json=blocked)
+            self.assertEqual((plain.status_code, plain.json["lat"], plain.json["url"]), (200, None, blocked["url"]))
+            found = client.post("/api/resolve", json=dict(blocked, name="Borgo Antico Grottammare")).json
+            self.assertEqual((found["name"], found["lat"], found["by_name"]), ('Borgo "Antico"', 42.99, True))
+            search.assert_called_once_with("Borgo Antico Grottammare", None)
+            search.side_effect = lambda q, near: page + "," + page.replace("42.99", "43.40") if near else ""
+            choices = client.post("/api/resolve", json=dict(blocked, name="Borgo Antico", near=[43.3, 13.7])).json["choices"]
+            self.assertEqual([p["lat"] for p in choices], [42.99, 43.40])
+            with patch.object(app, "nominatim", return_value=(42.2, 14.0, "Borgo Antico, Abbateggio, Italia")):
+                self.assertIsNone(client.post("/api/resolve", json=dict(blocked, name="Borgo Antico")).json["lat"])
+                self.assertEqual(client.post("/api/resolve", json=dict(blocked, name="Borgo Antico Abbateggio")).json["lat"], 42.2)
         base = "/api/g/1"
         rest = base + "/restaurants"
         polls = base + "/polls"
@@ -91,17 +105,17 @@ class FoodCrewTest(unittest.TestCase):
             pid = client.post(polls, json=dict(restaurant_id=1,user_ids=[2,2])).json["id"]
             self.assertEqual(set(push.call_args.args[0]), {2})
         vote = f"{polls}/{pid}/vote"
-        self.assertEqual(client.post(vote, json=dict(experience=7)).status_code, 403)
+        self.assertEqual(client.post(vote, json=dict(location=7,service=7,food=7,qp=7)).status_code, 403)
         token = next(p["token"] for p in client.get(base).json["polls"] if p["id"] == pid)
         guest = app.app.test_client()
         guest_url = "/api/guest/" + token
         self.assertEqual(guest.get(guest_url).json["restaurant"]["tags"], "pizza,vegano")
-        self.assertTrue(guest.post(guest_url, json=dict(guest_name="Leo", experience=8)).json["ok"])
+        self.assertTrue(guest.post(guest_url, json=dict(guest_name="Leo", location=8,service=8,food=8,qp=8)).json["ok"])
         login(2)
         state = client.get(base).json
         self.assertEqual([p["id"] for p in state["polls"]], [pid])
         self.assertEqual([r["id"] for r in state["restaurants"]], [1])
-        self.assertTrue(client.post(vote, json=dict(experience=9)).json["closed"])
+        self.assertTrue(client.post(vote, json=dict(location=9,service=9,food=9,qp=9)).json["closed"])
         self.assertFalse(guest.get(guest_url).json["poll"]["open"])
         url = base + "/cuisines"
         self.assertEqual(client.post(url, json=dict(tag="Vegetariano")).status_code, 403)
@@ -139,9 +153,9 @@ class FoodCrewTest(unittest.TestCase):
         self.assertEqual(client.get(base + "/invite-options").status_code, 403)
         self.assertEqual([p["id"] for p in client.get(base).json["polls"]], [mixed])
         path = f"{polls}/{mixed}/vote"
-        self.assertFalse(client.post(path, json=dict(experience=8)).json["closed"])
+        self.assertFalse(client.post(path, json=dict(location=8,service=8,food=8,qp=8)).json["closed"])
         login(1)
-        self.assertTrue(client.post(path, json=dict(experience=7)).json["closed"])
+        self.assertTrue(client.post(path, json=dict(location=7,service=7,food=7,qp=7)).json["closed"])
         login(5)
         self.assertEqual(client.get("/api/me").json["user"]["invitations"], [])
         login(1)

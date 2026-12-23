@@ -6,6 +6,10 @@ const fmt = (n, d = 1) => n == null || isNaN(n) ? "–" : Number(n).toFixed(d);
 const initial = s => (String(s || "?").trim()[0] || "?").toUpperCase();
 const avg = a => { const v = a.filter(x => x != null); return v.length ? v.reduce((p, c) => p + c, 0) / v.length : null; };
 const euros = p => p == null ? "–" : "€".repeat(Math.floor(p)) + (p % 1 ? "½" : "");
+const eur = n => n == null || isNaN(n) ? "–" : Math.round(n) + " €";
+/* fasce di spesa a persona: [etichetta, valore salvato, da, a] */
+const PRICE_BANDS = [["fino a 20 €", 15, 0, 20], ["20–30 €", 25, 20, 30], ["30–40 €", 35, 30, 40], ["40–60 €", 50, 40, 60], ["oltre 60 €", 70, 60, 1e9]];
+const CRIT = [["location", "Location"], ["service", "Servizio"], ["food", "Cibo"], ["qp", "Qualità/prezzo"]];
 
 const I = {
   pin:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>',
@@ -82,9 +86,10 @@ function floatingPicker(button, panel, anchor = button, onOpen) {
 function tagPicker(box, initial = []) {
   const chosen = new Set(initial), options = new Set(cuisines().map(([k]) => k));
   box.classList.add("tag-picker");
+  const admin = isAdmin();
   box.innerHTML = `<button type="button" class="inp tag-toggle" aria-expanded="false" aria-controls="${box.id}-options"></button>
-    <input class="inp" maxlength="32" placeholder="Nome tag" aria-label="Nome nuovo tag">
-    <button type="button" class="btn ghost tag-add">+ Nuovo tag</button>
+    ${admin ? `<input class="inp" maxlength="32" placeholder="Nome tag" aria-label="Nome nuovo tag">
+    <button type="button" class="btn ghost tag-add">+ Nuovo tag</button>` : ""}
     <div class="tag-options" id="${box.id}-options" hidden></div>`;
   const chips = $(".tag-options", box), input = $("input", box), toggle = $(".tag-toggle", box);
   function updateCount() {
@@ -113,7 +118,8 @@ function tagPicker(box, initial = []) {
       remove.title = "Elimina tag " + typeLabel(k);
       remove.setAttribute("aria-label", remove.title);
       remove.onclick = () => { toggle.click(); confirmRemoval(k); };
-      chip.append(label, remove);
+      chip.append(label);
+      if (admin) chip.append(remove);
       chips.append(chip);
     }
   }
@@ -159,18 +165,51 @@ function tagPicker(box, initial = []) {
     };
   }
   function add() {
+    if (!input) return;
     const k = input.value.trim().toLowerCase().replace(/\s+/g, " ");
     if (!k) return;
     if (!/^[\p{L}\p{N}_ '&+/-]+$/u.test(k)) throw new Error("Tag non valido");
     options.add(k); chosen.add(k); input.value = ""; draw();
   }
   const addButton = $(".tag-add", box);
-  addButton.onclick = () => { try { add(); } catch (e) { toast(e.message); } };
-  input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addButton.click(); } };
+  if (addButton) {
+    addButton.onclick = () => { try { add(); } catch (e) { toast(e.message); } };
+    input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addButton.click(); } };
+  }
   draw();
   return () => { add(); return [...chosen]; };
 }
 const typeLabels = r => tagsOf(r).map(typeLabel).join(" · ") || "Senza tag";
+
+/* ---------------- personalizza (tema e colore, salvati sul dispositivo) ---------------- */
+const ACCENTS = [["#3b7352", "Verde"], ["#2f6fb0", "Blu"], ["#7a4fb5", "Viola"], ["#c4553f", "Rosso"], ["#d47f42", "Arancio"], ["#2b8c8c", "Petrolio"], ["#b0487f", "Rosa"], ["#4a4f55", "Grafite"]];
+const BGS = [["#f6f5f0", "Crema"], ["#ffffff", "Bianco"], ["#eef2f7", "Azzurro"], ["#f0f5ef", "Salvia"], ["#f7efe8", "Pesca"], ["#f3eff8", "Lavanda"], ["#ebebeb", "Grigio"]];
+const BGS_DARK = [["#141816", "Notte"], ["#000000", "Nero"], ["#121826", "Blu notte"], ["#1a1424", "Prugna"], ["#1f1a16", "Caffè"]];
+function prefs() { try { return JSON.parse(localStorage.fcTheme || "{}"); } catch { return {}; } }
+function applyTheme(p = prefs()) {
+  const root = document.documentElement, mode = p.mode || "light";
+  const dark = mode === "dark" || (mode === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+  root.dataset.theme = dark ? "dark" : "light";
+  const c = p.accent;
+  for (const [k, v] of [["--green", c], ["--green-d", c && `color-mix(in srgb,${c} 80%,#000)`], ["--green-l", c && !dark && `color-mix(in srgb,${c} 22%,#fff)`], ["--green-ll", c && !dark && `color-mix(in srgb,${c} 9%,#fff)`]])
+    v ? root.style.setProperty(k, v) : root.style.removeProperty(k);
+  const bg = dark ? p.bgDark : p.bg;
+  // barra in alto: stesso colore dello sfondo; testi chiari o scuri in base al contrasto
+  const lum = hex => { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; };
+  const darkBg = bg ? lum(bg) < 0.5 : dark;
+  const set = [["--bg", bg], ["--head", bg],
+    ["--bg-text", bg && (darkBg ? "#f1f4f2" : "#1e2a23")], ["--bg-muted", bg && (darkBg ? "rgba(255,255,255,.72)" : "#5f6862")]];
+  for (const [k, v] of set) v ? root.style.setProperty(k, v) : root.style.removeProperty(k);
+  // barre del telefono (in alto e in basso) dello stesso colore della barra dell'app
+  requestAnimationFrame(() => {
+    const head = getComputedStyle(document.querySelector("header") || document.body).backgroundColor;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", head);
+  });
+
+}
+function savePrefs(change) { const p = { ...prefs(), ...change }; localStorage.fcTheme = JSON.stringify(p); applyTheme(p); }
+applyTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme());
 
 /* ---------------- api ---------------- */
 async function api(path, method = "GET", data) {
@@ -194,7 +233,9 @@ function aggregates() {
   for (const r of S.G.restaurants) by[r.id] = { ...r, votes: [] };
   for (const v of S.G.votes) by[v.restaurant_id] && by[v.restaurant_id].votes.push(v);
   for (const r of Object.values(by)) {
+    // media su tutti i voti = media delle votazioni ponderata sul numero di votanti di ciascuna
     r.n = r.votes.length; r.experience = avg(r.votes.map(v => v.experience)); r.qp = avg(r.votes.map(v => v.qp));
+    r.location = avg(r.votes.map(v => v.location)); r.service = avg(r.votes.map(v => v.service)); r.food = avg(r.votes.map(v => v.food));
     r.price = avg(r.votes.map(v => v.price)); r.price_pp = avg(r.votes.map(v => v.price_pp));
     r.last = r.votes.length ? r.votes.map(v => v.updated || v.created).sort().pop() : "";
   }
@@ -374,7 +415,7 @@ function render() {
     <a class="logo" href="#/g/${S.gid}/map">${LOGO()}</a>
     <nav>${nav.map(([k, l, ic]) => `<a href="#/g/${S.gid}/${k}" class="${S.view === k ? "active" : ""}">${ic}${l}${k === "polls" && S.G.polls.some(p => p.open) ? ` <span class="tag o">${S.G.polls.filter(p => p.open).length}</span>` : ""}</a>`).join("")}</nav>
     <div class="hright">
-      ${isAdmin() ? `<button class="btn" id="newbtn" aria-label="Nuova votazione">${I.vote}<span class="lbl">Nuova votazione</span></button>` : ""}
+      ${!isGuest() ? `<button class="btn" id="newbtn" aria-label="Nuova votazione">${I.vote}<span class="lbl">Nuova votazione</span></button>` : ""}
       ${isGuest() ? "" : `<button class="btn ghost" id="addrest" aria-label="Aggiungi ristorante">${I.plus}<span class="lbl">Aggiungi ristorante</span></button>`}
       <button class="iconbtn" id="bell" title="Notifiche"></button>
       <button class="iconbtn" id="gear" title="Impostazioni">${I.gear}</button>
@@ -384,6 +425,7 @@ function render() {
   $("#newbtn") && ($("#newbtn").onclick = () => newModal());
   $("#addrest") && ($("#addrest").onclick = () => newModal(null, true));
   updateBell();
+  applyTheme();
   $("#bell").onclick = e => bellMenu(e);
   $("#gear").onclick = () => settingsModal();
   $("#logout").onclick = logout;
@@ -586,7 +628,7 @@ function ritem(r, extra = "", status = "", showMapButton = false) {
   return `<div class="ritem${r.n === 0 ? " unrated" : ""}" data-r="${r.id}">${extra}${tileHTML(r)}
     <div class="rbody"><div class="rname">${esc(r.name)}</div>
       <div class="rmeta">${esc(typeLabels(r))}${r.city ? " · " + esc(r.city) : ""}${r.distance != null ? ` · ${Math.round(r.distance)} km` : ""}</div>
-      <div class="rscore">${r.n ? `<span class="star">★</span><b>${fmt(r.experience)}</b> · ${r.n} recension${r.n === 1 ? "e" : "i"}${r.price ? ` · ${euros(Math.round(r.price * 2) / 2)}` : ""}` : '<span class="tag g">da provare</span>'}</div>${status}</div>
+      <div class="rscore">${r.n ? `<span class="star">★</span><b>${fmt(r.experience)}</b> · ${r.n} recension${r.n === 1 ? "e" : "i"}${r.price_pp ? ` · ${eur(r.price_pp)} a persona` : ""}` : '<span class="tag g">da provare</span>'}</div>${status}</div>
     ${showMapButton ? `<button type="button" class="ext locate" title="${label}" aria-label="${label} · ${esc(r.name)}" ${located ? "" : "disabled"}>${I.pin}</button>` : ""}
     ${r.maps_url || r.tripadvisor ? `<a class="ext" href="${esc(r.maps_url || r.tripadvisor)}" target="_blank" rel="noopener" title="Apri">${I.ext}</a>` : ""}</div>`;
 }
@@ -675,15 +717,15 @@ function memberStats() {
 /* ---------------- ranking ---------------- */
 function rankView() {
   const by = aggregates();
-  const sorts = [["experience", "Esperienza"], ["qp", "Qualità/prezzo"], ["n", "N° voti"], ["cheap", "Più economici"]];
+  const sorts = [["experience", "Voto"], ["location", "Location"], ["service", "Servizio"], ["food", "Cibo"], ["qp", "Qualità/prezzo"], ["n", "N° voti"], ["cheap", "Più economici"]];
   const draw = () => {
     let list = filtered(Object.values(by)).filter(r => r.n > 0);
     const k = S.rsort;
-    list.sort((a, b) => k === "cheap" ? (a.price ?? 9) - (b.price ?? 9) : (b[k] ?? -1) - (a[k] ?? -1) || b.n - a.n);
+    list.sort((a, b) => k === "cheap" ? (a.price_pp ?? 1e9) - (b.price_pp ?? 1e9) : (b[k] ?? -1) - (a[k] ?? -1) || b.n - a.n);
     $("#rl").innerHTML = list.map((r, i) => {
       const p = S.G.polls.find(x => x.restaurant_id === r.id && x.open) || S.G.polls.find(x => x.restaurant_id === r.id);
       const progress = p ? `${votedCount(p)}/${p.invited.length}` : r.n;
-      return ritem(r, `<div class="rank ${i < 3 ? "top" : ""}">${String(i + 1).padStart(2, "0")}</div>`, p?.open ? `<span class="rank-progress">In corso · ${progress} voti</span>` : "").replace(/<a class="ext"[\s\S]*?<\/a>/, "").replace(/<\/div>$/, `<div class="cols rank-cols"><div><b>${fmt(r.experience)}</b>Esperienza</div><div class="hide-m"><b>${fmt(r.qp)}</b>Qualità/€</div><div class="hide-m"><b>${euros(r.price == null ? null : Math.round(r.price * 2) / 2)}</b>Prezzo</div><div><b>${progress}</b>${p?.open ? "In corso" : "Voti"}</div></div></div>`);
+      return ritem(r, `<div class="rank ${i < 3 ? "top" : ""}">${String(i + 1).padStart(2, "0")}</div>`, p?.open ? `<span class="rank-progress">In corso · ${progress} voti</span>` : "").replace(/<a class="ext"[\s\S]*?<\/a>/, "").replace(/<\/div>$/, `<div class="cols rank-cols"><div><b>${fmt(r.experience)}</b>Voto</div><div class="hide-m"><b>${fmt(r.food)}</b>Cibo</div><div class="hide-m"><b>${eur(r.price_pp)}</b>Prezzo medio</div><div><b>${progress}</b>${p?.open ? "In corso" : "Voti"}</div></div></div>`);
     }).join("") || '<div class="empty">Ancora nessun voto.</div>';
     bindItems($("#rl"));
   };
@@ -693,13 +735,14 @@ function rankView() {
   const value = [...vis].filter(r => r.qp != null).sort((a, b) => b.qp - a.qp || b.n - a.n)[0];
   const typeRows = cuisines().map(([k, l]) => { const rs = vis.filter(r => tagsOf(r).includes(k)); return [l, avg(rs.map(r => r.experience)), `${l}: media ${fmt(avg(rs.map(r => r.experience)))} su ${rs.length} locali`, `(${rs.length})`]; }).filter(r => r[1] != null).sort((a, b) => b[1] - a[1]);
   const dist = [0, 1, 2, 3, 4].map(i => { const lo = i * 2, hi = lo + 2; const n = V.filter(v => v.experience != null && v.experience >= lo && (i === 4 ? v.experience <= hi : v.experience < hi)).length; return [`${lo}–${hi}`, n, `Voti tra ${lo} e ${hi}: ${n}`]; }).reverse();
-  const prices = [1, 2, 3, 4, 5].map(p => { const rs = vis.filter(r => r.price != null && Math.round(r.price) === p); return ["€".repeat(p), rs.length, `${"€".repeat(p)}: ${rs.length} locali`]; });
+  const prices = PRICE_BANDS.map(([l, , lo, hi]) => { const rs = vis.filter(r => r.price_pp != null && r.price_pp >= lo && r.price_pp < hi); return [l, rs.length, `${l}: ${rs.length} locali`]; });
+  const critRows = CRIT.map(([k, l]) => [l, avg(V.map(v => v[k])), `${l}: media ${fmt(avg(V.map(v => v[k])))}`]).filter(r => r[1] != null);
   const voters = [...ms].sort((a, b) => b.n - a.n).map(m => [m.name, m.n, `${m.name}: ${m.n} recensioni, media data ${fmt(m.avg)}`]);
   const critics = [...ms].filter(m => m.n >= 2).sort((a, b) => b.avg - a.avg).map(m => [m.name, m.avg, `${m.name}: dà in media ${fmt(m.avg)} (${m.n} voti)`, `(${m.n})`]);
   const tab = S.rtab || "rank";
   $("#main").innerHTML = `<div class="wrap">
     <div class="card">
-    <div class="cardtop"><div><h2>${tab === "stats" ? "Statistiche del gruppo" : "Classifica del gruppo"}</h2><p class="sub">${tab === "stats" ? "I numeri delle vostre uscite." : S.G.polls.some(p => p.open) ? "Classifica provvisoria · Le medie si aggiornano a ogni voto." : "I preferiti secondo le vostre recensioni."}</p></div>
+    <div class="cardtop"><div><h2>${tab === "stats" ? "Statistiche del gruppo" : "Classifica del gruppo"}</h2><p class="sub">${tab === "stats" ? "I numeri delle vostre uscite." : ""}</p></div>
       <div class="tabs seg"><button data-v="rank" class="${tab === "rank" ? "on" : ""}">${I.trend} Classifica</button><button data-v="stats" class="${tab === "stats" ? "on" : ""}">${I.vote} Statistiche</button></div>
       <div class="hfilters">${tab === "stats" ? "" : `<select class="inp sel" id="tsel"><option value="">Tutti i tipi</option>${cuisines().map(([k, l]) => `<option value="${esc(k)}" ${S.ftype === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
       <select class="inp sel" id="ssel">${sorts.map(([k, l]) => `<option value="${k}" ${S.rsort === k ? "selected" : ""}>Ordina: ${l}</option>`).join("")}</select>`}</div></div>
@@ -707,8 +750,8 @@ function rankView() {
       ["Media del gruppo", `${fmt(avg(V.map(v => v.experience)))}<small class="star">★</small>`, `${V.length} recensioni`],
       ["Il migliore", best ? esc(best.name) : "–", best ? `★ ${fmt(best.experience)} · ${best.n} voti` : ""],
       ["Miglior qualità/prezzo", value ? esc(value.name) : "–", value ? `${fmt(value.qp)}/10` : ""],
-      ["Prezzo medio", euros(Math.round((avg(vis.map(r => r.price)) || 0) * 2) / 2 || null), "per locale votato"]])}
-    <div class="sgrid">${bars("Media per tipo di cucina", typeRows, 10)}${bars("Distribuzione dei voti", dist, Math.max(...dist.map(d => d[1]), 1), v => v)}      ${bars("Locali per fascia di prezzo", prices, Math.max(...prices.map(d => d[1]), 1), v => v)}${bars("Chi recensisce di più", voters, Math.max(...voters.map(d => d[1]), 1), v => v)}      ${bars("Il più generoso → il più severo", critics, 10)}</div></div>` : `
+      ["Prezzo medio", eur(avg(V.map(v => v.price_pp))), "a persona"]])}
+    <div class="sgrid">${bars("Media per criterio", critRows, 10)}${bars("Media per tipo di cucina", typeRows, 10)}${bars("Distribuzione dei voti", dist, Math.max(...dist.map(d => d[1]), 1), v => v)}      ${bars("Locali per fascia di prezzo", prices, Math.max(...prices.map(d => d[1]), 1), v => v)}${bars("Chi recensisce di più", voters, Math.max(...voters.map(d => d[1]), 1), v => v)}      ${bars("Il più generoso → il più severo", critics, 10)}</div></div>` : `
       <div id="rl" class="scrollbox"></div>`}
 </div></div>`;
   $$(".seg button").forEach(b => b.onclick = () => { S.rtab = b.dataset.v; rankView(); });
@@ -740,7 +783,7 @@ function pollCard(p, by) {
   return `<div class="poll pcompact" data-p="${p.id}">${tileHTML(r)}
     <div class="rbody"><div class="rname">${esc(r.name)}</div>
       <div class="rmeta"><span class="countdown">${missing(p)}</span>${e != null ? ` · <b class="star">★ ${fmt(e)}</b>` : ""}</div>
-      <div class="pline"><div class="bt" title="${done}/${p.invited.length} hanno votato"><div class="bf" style="width:${pct}%"></div></div><div class="dots">${dots}</div></div></div>
+      <div class="pline"><div class="dots">${dots}</div></div></div>
     <div class="pact">${p.token ? ib("link", "Condividi link per ospiti", I.link) : ""}
       ${p.open && mine ? `<button class="btn sm" data-a="vote">${voted.has(S.G.me.id) ? "Modifica" : "Vota"}</button>` : ""}</div></div>`;
 }
@@ -748,12 +791,12 @@ function pollRow(p, by) {
   const r = by[p.restaurant_id] || { name: "?" }, votes = S.G.votes.filter(v => v.poll_id === p.id);
   const voted = new Set(votes.filter(v => v.user_id).map(v => v.user_id));
   const done = p.invited.filter(u => voted.has(u)).length, guests = votes.filter(v => v.guest).length;
-  const e = avg(votes.map(v => v.experience)), q = avg(votes.map(v => v.qp)), pr = avg(votes.map(v => v.price));
+  const e = avg(votes.map(v => v.experience)), q = avg(votes.map(v => v.food)), pr = avg(votes.map(v => v.price_pp));
   const names = votes.map(v => v.author).join(", ");
   return `<div class="poll prow" data-p="${p.id}" data-r="${p.restaurant_id}" title="Hanno votato: ${esc(names)}">${tileHTML(r)}
     <div class="rbody"><div class="rname">${esc(r.name)} <span class="tag">${esc(typeLabels(r))}</span></div>
       <div class="rmeta">${new Date(p.closes_at).toLocaleDateString("it")} · <b>${done}/${p.invited.length}</b> hanno votato${guests ? ` + ${guests} ospit${guests === 1 ? "e" : "i"}` : ""}</div></div>
-    <div class="cols"><div><b class="star">★ ${fmt(e)}</b>Esperienza</div><div class="hide-m"><b>${fmt(q)}</b>Qualità/€</div><div class="hide-m"><b>${pr == null ? "–" : euros(Math.round(pr * 2) / 2)}</b>Prezzo</div></div>
+    <div class="cols"><div><b class="star">★ ${fmt(e)}</b>Voto</div><div class="hide-m"><b>${fmt(q)}</b>Cibo</div><div class="hide-m"><b>${eur(pr)}</b>Prezzo medio</div></div>
     ${isAdmin() ? `<button class="iconbtn" data-a="del" title="Elimina votazione">×</button>` : ""}</div>`;
 }
 function pollsView() {
@@ -766,12 +809,11 @@ function pollsView() {
   const res = closed.map(p => [by[p.restaurant_id]?.name || "?", avg(pv.filter(v => v.poll_id === p.id).map(v => v.experience))]).filter(r => r[1] != null).sort((a, b) => b[1] - a[1]).slice(0, 8);
   $("#main").innerHTML = `<div class="wrap">
     ${kpis([["Ristoranti", S.G.restaurants.length, `${Object.values(by).filter(r => r.n).length} già votati`],
-      ["Votazioni totali", P.length, `${closed.length} concluse`],
+      ["Votazioni totali", P.length, `${closed.length} concluse · ${guests} vot${guests === 1 ? "o" : "i"} da ospiti`],
       ["Partecipazione", inv ? Math.round(done / inv * 100) + "%" : "–", `${done} vot${done===1?"o":"i"} su ${inv} inviti`],
-      ["Voti da ospiti", guests, "tramite link"],
       ["Media delle votazioni", `${fmt(avg(pv.map(v => v.experience)))}<small class="star">★</small>`, `${pv.length} vot${pv.length===1?"o":"i"}`]])}
     <div class="page" style="margin-top:22px"><div class="card"><h2 id="currentPolls" tabindex="-1">Votazioni in corso</h2><div class="scrollbox polls-scroll">
-      ${open.map(p => pollCard(p, by)).join("") || '<div class="empty">Nessuna votazione aperta.' + (isAdmin() ? ' Creane una con <b>+ Nuova votazione</b>.' : `<br>Le votazioni le crea un admin del gruppo (${esc(S.G.members.filter(m => m.role === "admin").map(m => m.name).join(", "))}): quando ti invita, la trovi qui e nella 🔔.`) + "</div>"}
+      ${open.map(p => pollCard(p, by)).join("") || '<div class="empty">Nessuna votazione aperta.' + (!isGuest() ? ' Creane una con <b>+ Nuova votazione</b>.' : "<br>Quando ti invitano a votare, la trovi qui e nella 🔔.") + "</div>"}
       </div></div>
     <div class="side-stats">${bars("Partecipazione per persona", part, 100, v => Math.round(v) + "%")}${res.length ? bars("Risultati delle votazioni concluse", res, 10) : ""}</div></div></div>`;
   $$(".poll").forEach(el => {
@@ -796,7 +838,7 @@ function activityView() {
     $$("#al [data-r]").forEach(x => x.onclick = () => restaurantModal(+x.dataset.r));
   };
   $("#main").innerHTML = `<div class="card centered"><div class="cardhead"><div><h2>Attività degli amici</h2>
-      <p class="sub" style="margin:0">Storico di tutti i voti, anche del singolo ristorante.</p></div>
+</div>
       <div class="hfilters"><select class="inp sel" id="ar" style="max-width:300px"><option value="">Tutti i ristoranti</option>${opts.map(r => `<option value="${r.id}" ${S.actR == r.id ? "selected" : ""}>${esc(r.name)} (${r.n})</option>`).join("")}</select></div></div>
       <div id="al" class="scrollbox"></div></div>`;
   $("#ar").onchange = e => { S.actR = e.target.value; draw(); };
@@ -809,7 +851,7 @@ function voteRow(v, by, showR = true) {
   return `<div class="act">${avatarHTML(v.author, v.author_avatar)}<div style="flex:1">
     <div class="t"><b>${esc(v.author)}</b>${v.guest ? ' <span class="tag g">ospite</span>' : ""}${showR ? ` ha recensito <b style="cursor:pointer" data-r="${v.restaurant_id}">${esc(r.name)}</b>` : ""}</div>
     <div class="stars">${"★".repeat(st)}<span style="color:#e4e3dd">${"★".repeat(5 - st)}</span></div>
-    <div class="scorepills"><span class="sp">Esperienza <b>${fmt(v.experience)}</b></span>${v.qp != null ? `<span class="sp">Qualità/€ <b>${fmt(v.qp)}</b></span>` : ""}${v.price != null ? `<span class="sp">Prezzo <b>${euros(v.price)}</b></span>` : ""}${v.price_pp ? `<span class="sp"><b>${fmt(v.price_pp, 0)} €</b> a persona</span>` : ""}</div>
+    <div class="scorepills"><span class="sp">Voto <b>${fmt(v.experience)}</b></span>${CRIT.filter(([k]) => v[k] != null).map(([k, l]) => `<span class="sp">${l} <b>${fmt(v[k])}</b></span>`).join("")}${v.price_pp ? `<span class="sp"><b>${eur(v.price_pp)}</b> a persona</span>` : ""}</div>
     <div class="s">${v.review ? esc(v.review) : "Nessun commento"}</div></div>
     <div class="hint">${v.poll_id ? new Date(v.updated || v.created).toLocaleDateString("it") : "storico"}</div></div>`;
 }
@@ -881,15 +923,27 @@ function rateInput(el, kind, init) {
 }
 
 function voteFields(prev = {}) {
-  return `<label class="f">Voto esperienza (0–10)</label><div id="rx"></div>
-    <label class="f">Qualità / prezzo (0–10)</label><div id="rq"></div>
-    <label class="f">Prezzo (da € a €€€€€)</label><div id="rp"></div>
-    <label class="f">Commento</label><textarea class="inp" id="rv" placeholder="Cosa ti è rimasto?">${esc(prev.review || "")}</textarea>
-    <label class="f">Prezzo a persona (€)</label><input class="inp" id="rpp" type="number" min="0" step="1" value="${prev.price_pp ?? ""}">`;
+  return `${CRIT.map(([k, l]) => `<label class="f">${l} (0–10)</label><div id="r-${k}"></div>`).join("")}
+    <div class="vavg">Voto finale (media dei 4): <b id="ravg">–</b></div>
+    <label class="f">Prezzo medio a persona</label>
+    <div class="chips pband">${PRICE_BANDS.map(([l, v]) => `<button type="button" class="chip" data-v="${v}">${l}</button>`).join("")}</div>
+    <div class="row" style="margin-top:8px;align-items:center"><input class="inp" id="rpp" type="number" min="0" step="1" inputmode="numeric" placeholder="oppure scrivi l'importo esatto" value="${prev.price_pp ?? ""}"><span class="hint">€</span></div>
+    <label class="f">Commento</label><textarea class="inp" id="rv" placeholder="Cosa ti è rimasto?">${esc(prev.review || "")}</textarea>`;
 }
 function bindVoteFields(m, prev = {}) {
-  const gx = rateInput($("#rx", m), "star", prev.experience), gq = rateInput($("#rq", m), "star", prev.qp), gp = rateInput($("#rp", m), "euro", prev.price);
-  return () => ({ experience: gx(), qp: gq(), price: gp(), review: $("#rv", m).value, price_pp: $("#rpp", m).value || null });
+  const get = Object.fromEntries(CRIT.map(([k]) => [k, rateInput($(`#r-${k}`, m), "star", prev[k])]));
+  const pp = $("#rpp", m), chips = $$(".pband .chip", m);
+  const mark = () => chips.forEach(c => c.classList.toggle("on", c.dataset.v === pp.value));
+  chips.forEach(c => c.onclick = () => { pp.value = c.dataset.v; mark(); });
+  pp.oninput = mark; mark();
+  const showAvg = () => { const vals = CRIT.map(([k]) => get[k]()); $("#ravg", m).textContent = vals.includes(null) ? "–" : fmt(avg(vals)); };
+  m.addEventListener("click", () => setTimeout(showAvg)); m.addEventListener("input", showAvg); showAvg();
+  return () => {
+    const v = Object.fromEntries(CRIT.map(([k]) => [k, get[k]()]));
+    const miss = CRIT.filter(([k]) => v[k] == null).map(([, l]) => l);
+    if (miss.length) throw new Error("Manca il voto: " + miss.join(", "));
+    return { ...v, review: $("#rv", m).value, price_pp: pp.value || null };
+  };
 }
 
 function voteModal(p) {
@@ -945,7 +999,7 @@ async function loadInviteGroups(el) {
 
 /* "Nuova votazione" (admin) / "Aggiungi locale" (membro) */
 function newModal(preset, restaurantOnly = false) {
-  const admin = isAdmin(), by = aggregates(), list = Object.values(by);
+  const admin = !isGuest(), by = aggregates(), list = Object.values(by);  // anche i membri avviano votazioni
   let picked = preset ? by[preset] : null, geo = null;
   const { el, close } = modal(`<div class="kicker">${restaurantOnly ? "Aggiungi ristorante" : admin ? "Nuova votazione" : "Nuovo locale"}</div><h3>${restaurantOnly ? "Aggiungi un locale alla lista" : admin ? "Dove siete stati?" : "Proponi un locale"}</h3>
     ${restaurantOnly ? "" : `<button class="inp tag-toggle" type="button" id="existing"><span>Seleziona ristorante</span></button>
@@ -953,12 +1007,12 @@ function newModal(preset, restaurantOnly = false) {
         <input type="search" class="inp" placeholder="Cerca per nome o città…" aria-label="Cerca ristorante per nome o città" autocomplete="off">
         <div class="restaurant-results"></div>
       </div>`}
-    <label class="f" for="nn">Nuovo ristorante (link Google Maps)</label>
+    <label class="f" for="nn">Nuovo ristorante</label>
     <div class="row" style="position:relative"><input class="inp" id="nn" placeholder="es. Borgo Antico" autocomplete="off" value="${esc(picked?.name || "")}"><button class="btn" id="gm">Apri Google Maps</button><div class="suggest hidden" id="sg"></div></div>
     <div id="newpart">
       <label class="f">Incolla qui il link del locale trovato</label>
       <div class="row"><input class="inp" id="nl" placeholder="Link Google Maps"><button class="btn" id="as">Associa</button></div>
-      <div class="msg" id="am"></div>
+      <div class="msg" id="am"></div><div id="ach"></div>
       <label class="f">Tipi di cucina</label><div id="tc"></div>
       <label class="f">Link TripAdvisor (facoltativo)</label><input class="inp" id="nt" placeholder="https://www.tripadvisor.it/…">
     </div>
@@ -1025,37 +1079,53 @@ function newModal(preset, restaurantOnly = false) {
   nn.onblur = () => setTimeout(() => sg.classList.add("hidden"), 150);
   $("#gm", el).onclick = () => window.open("https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(nn.value.trim() || "ristorante"), "_blank");
   const link = $("#nl", el);
-  link.oninput = () => { geo = null; $("#am", el).textContent = ""; };
+  link.oninput = () => { geo = null; $("#am", el).textContent = ""; $("#ach", el).innerHTML = ""; };
+  // Incollato il link, la ricerca parte da sola; riparte se poi cambia il nome e manca la posizione.
+  link.onpaste = () => setTimeout(() => { if (link.value.trim()) $("#as", el).onclick(); });
+  nn.onchange = () => { if (!picked && link.value.trim() && geo?.lat == null) $("#as", el).onclick(); };
+  let lookup = 0;  // conta le ricerche: vale solo l'ultima partita
   $("#as", el).onclick = async () => {
+    const turn = ++lookup; geo = null;
+    $("#ach", el).innerHTML = "";
     $("#am", el).textContent = "Sto leggendo il link…"; $("#am", el).classList.remove("err");
     try {
       const url = link.value.trim();
-      const info = await api("/resolve", "POST", { url });
+      const name = nn.value.trim();
+      const info = await api("/resolve", "POST", { url, name, near: groupPoint() });
+      if (turn !== lookup || !el.isConnected) return;
+      info.tried = name;
       if (url !== link.value.trim()) throw new Error("Il link è cambiato. Riprova.");
       geo = info;
       if (!nn.value.trim() && geo.name) nn.value = geo.name;
-      $("#am", el).textContent = geo.city ? "Locale associato · " + geo.city : "Posizione associata";
-    } catch (x) { geo = null; $("#am", el).textContent = x.message; $("#am", el).classList.add("err"); }
+      if (geo.choices?.length) {
+        $("#am", el).textContent = "Qual è il locale giusto? Toccalo qui sotto.";
+        placeChoices($("#ach", el), geo.choices, p => {
+          geo = { ...info, ...p, choices: null };
+          $("#am", el).textContent = p.lat == null ? "Verrà aggiunto senza posizione sulla mappa." : `Locale associato · ${p.city || p.address || p.name}`;
+        });
+      } else $("#am", el).textContent = geo.lat == null ? "Link associato: puoi aggiungerlo. Per vederlo anche sulla mappa scrivi la città dopo il nome e premi di nuovo Associa." : geo.by_name ? `Trovato per nome: ${geo.name}${geo.city ? " · " + geo.city : ""}. Controlla che sia quello giusto.` : geo.city ? "Locale associato · " + geo.city : "Posizione associata";
+    } catch (x) { if (turn !== lookup) return; geo = null; $("#am", el).textContent = x.message; $("#am", el).classList.add("err"); }
   };
   $("#ns", el).onclick = async () => {
     const btn = $("#ns", el); btn.disabled = true;
     try {
       const user_ids = [...new Set($$("#membergroups input[data-u]:checked", el).map(x => +x.dataset.u))];
       if (!restaurantOnly && admin && !user_ids.length) throw new Error("Seleziona almeno una persona per il voto");
-      if (!picked && link.value.trim() && !geo) {
-        await $("#as", el).onclick();
-        if (!geo) { btn.disabled = false; return; }
+      if (!picked && link.value.trim()) {
+        if (!geo || (geo.lat == null && geo.tried !== nn.value.trim())) await $("#as", el).onclick();
+        if (!geo || geo.choices?.length) {
+          $("#ach", el).scrollIntoView({ block: "nearest" }); btn.disabled = false; return; }
       }
       if (picked && restaurantOnly) throw new Error("Ristorante già in lista");
       let rid = picked?.id;
       if (!rid) {
         const name = nn.value.trim(); if (!name) throw new Error("Scrivi il nome del ristorante");
         const ex = list.find(r => r.name.toLowerCase() === name.toLowerCase() &&
-          (geo ? r.maps_url === geo.url || (r.lat === geo.lat && r.lng === geo.lng) : !r.city));
+          (geo ? r.maps_url === geo.url || (geo.lat != null && r.lat === geo.lat && r.lng === geo.lng) : !r.city));
         if (ex && restaurantOnly) throw new Error("Ristorante già in lista");
         if (ex) rid = ex.id;
         else rid = (await api(`/g/${S.gid}/restaurants`, "POST", { name, tags: readTags(), city: geo?.city || "", tripadvisor: $("#nt", el).value,
-          lat: geo?.lat ?? null, lng: geo?.lng ?? null, maps_url: geo?.url || null, image: geo?.image || null })).id;
+          lat: geo?.lat ?? null, lng: geo?.lng ?? null, maps_url: geo?.url || null, place: geo?.place || null, image: geo?.image || null })).id;
         picked = { id: rid };
       }
       if (admin && !restaurantOnly) {
@@ -1081,23 +1151,23 @@ function restaurantModal(rid) {
     <div class="row" style="flex-wrap:wrap;margin:12px 0 4px">
       <a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(r.maps_url || "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(r.name + " " + (r.city || "")))}">${I.pin} Google Maps</a>
       ${r.tripadvisor ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(r.tripadvisor)}">${I.ext} TripAdvisor</a>` : ""}
-      ${isAdmin() && !open ? `<button class="btn sm" id="inv">${I.plus} Invita al voto</button>` : ""}
+      ${!isGuest() && !open ? `<button class="btn sm" id="inv">${I.plus} Invita al voto</button>` : ""}
       ${open ? `<button class="btn sm orange" id="gopoll">Votazione in corso</button>` : ""}
       ${isGuest() ? "" : '<button class="btn sm ghost" id="edit" aria-controls="ed" aria-expanded="false">Modifica</button>'}
     </div>
-    ${r.n ? `<div class="scorepills" style="margin:14px 0"><span class="sp">Esperienza <b>★ ${fmt(r.experience)}</b></span><span class="sp">Qualità/€ <b>${fmt(r.qp)}</b></span><span class="sp">Prezzo <b>${euros(r.price == null ? null : Math.round(r.price * 2) / 2)}</b></span>${r.price_pp ? `<span class="sp"><b>${fmt(r.price_pp, 0)} €</b> a persona</span>` : ""}<span class="sp"><b>${r.n}</b> vot${r.n === 1 ? "o" : "i"}</span></div>` : `<p class="sub" style="margin-top:14px">Non ci siete ancora stati.${r.proposed_by ? ` Proposto da ${esc(r.proposed_by)}.` : ""}</p>`}
+    ${r.n ? `<div class="scorepills" style="margin:14px 0"><span class="sp">Voto <b>★ ${fmt(r.experience)}</b></span>${CRIT.map(([k, l]) => `<span class="sp">${l} <b>${fmt(r[k])}</b></span>`).join("")}${r.price_pp ? `<span class="sp">Prezzo medio <b>${eur(r.price_pp)}</b></span>` : ""}<span class="sp"><b>${r.n}</b> vot${r.n === 1 ? "o" : "i"}</span></div>` : `<p class="sub" style="margin-top:14px">Non ci siete ancora stati.${r.proposed_by ? ` Proposto da ${esc(r.proposed_by)}.` : ""}</p>`}
     <div id="ed" class="hidden">
       <label class="f">Nome</label><input class="inp" id="en" value="${esc(r.name)}">
       <label class="f">Tipi di cucina</label><div id="et"></div>
       <label class="f">Città</label><input class="inp" id="ec" value="${esc(r.city || "")}">
       <label class="f">Link Google Maps (per la posizione esatta)</label><input class="inp" id="eg" value="${esc(r.maps_url || "")}" placeholder="Incolla il link da Condividi">
       <label class="f">TripAdvisor</label><input class="inp" id="eta" value="${esc(r.tripadvisor || "")}">
-      <div class="msg err" id="ee"></div>
+      <div class="msg err" id="ee"></div><div id="ech"></div>
       ${isAdmin() ? '<button class="btn danger" id="ex" style="margin-top:16px">Elimina ristorante</button>' : ""}
     </div>
     <div id="hist">${r.votes.map(v => `<div class="vrow"><span class="avatar sm">${esc(initial(v.author))}</span>
       <div class="vname"><b>${esc(v.author)}</b>${v.guest ? ' <span class="tag g">ospite</span>' : ""}${v.review ? `<div class="hint" title="${esc(v.review)}">${esc(v.review)}</div>` : ""}</div>
-      <div class="cols"><div><b class="star">★ ${fmt(v.experience)}</b>Esperienza</div><div><b>${fmt(v.qp)}</b>Qualità/€</div><div><b>${v.price == null ? "–" : euros(v.price)}</b>Prezzo</div></div></div>`).join("")}</div>`, "wide rmodal");
+      <div class="cols"><div><b class="star">★ ${fmt(v.experience)}</b>Voto</div>${CRIT.map(([k, l]) => `<div class="hide-m"><b>${fmt(v[k])}</b>${l}</div>`).join("")}<div><b>${eur(v.price_pp)}</b>Spesa</div></div></div>`).join("")}</div>`, "wide rmodal");
   $("#inv", el) && ($("#inv", el).onclick = () => { close(); newModal(rid); });
   const drop = $("#rdrop", el);
   if (drop) {
@@ -1129,7 +1199,17 @@ function restaurantModal(rid) {
     try {
       const data = { name: $("#en", el).value.trim(), tags: editTags(), city: $("#ec", el).value.trim(), tripadvisor: $("#eta", el).value.trim() || null };
       const g = $("#eg", el).value.trim();
-      if (g && g !== r.maps_url) { const info = await api("/resolve", "POST", { url: g }); Object.assign(data, { maps_url: info.url, city: info.city || data.city, lat: info.lat, lng: info.lng, image: info.image || null }); }
+      if (g && (g !== r.maps_url || r.lat == null)) { const info = await api("/resolve", "POST", { url: g, name: `${data.name} ${data.city}`.trim(), near: groupPoint() });
+        if (info.choices?.length) {
+          const place = await new Promise(done => {
+            $("#ee", el).textContent = "Qual è il locale giusto? Toccalo qui sotto.";
+            placeChoices($("#ech", el), info.choices, done);
+            $("#ech", el).scrollIntoView({ block: "nearest" });
+          });
+          $("#ee", el).textContent = "";
+          Object.assign(info, place);
+        }
+        Object.assign(data, { maps_url: info.url, city: info.city || data.city, place: info.place || null, image: info.image || null }, info.lat == null ? {} : { lat: info.lat, lng: info.lng }); }
       await api(`/g/${S.gid}/restaurants/${rid}`, "PATCH", data);
       await reload();
       if (el.isConnected) {
@@ -1146,9 +1226,19 @@ function restaurantModal(rid) {
   $("#ex", el) && ($("#ex", el).onclick = async () => { if (await confirmAction("Eliminare il ristorante e tutti i suoi voti?", "Elimina")) { await api(`/g/${S.gid}/restaurants/${rid}`, "DELETE"); close(); reload(); } });
 }
 
+const groupPoint = () => S.G?.group?.lat != null ? [S.G.group.lat, S.G.group.lng] : null;
+
+// Elenco di locali omonimi tra cui scegliere; dopo la scelta l'elenco sparisce.
+function placeChoices(box, choices, onPick) {
+  box.innerHTML = `<div style="display:grid;gap:6px;max-height:220px;overflow:auto;margin-top:8px">${choices.map((p, i) =>
+    `<button type="button" class="inp" data-i="${i}" style="height:auto;text-align:left;cursor:pointer"><b>${esc(p.name)}</b><br><small>${esc(p.address || p.city)}</small></button>`).join("")}<button type="button" class="inp" style="height:auto;text-align:left;cursor:pointer">Nessuno di questi</button></div>`;
+  $$("button", box).forEach(b => b.onclick = () => { box.innerHTML = ""; onPick(choices[+b.dataset.i] || {}); });
+}
+
 function settingsModal(tab = "members") {
   const by = aggregates();
-  const tabs = [["members", "👥 Membri"], ["groups", "🏷 Gruppi"], ["rest", "🍽 Ristoranti"], ["tags", "🏷 Tag"], ["link", "🔗 Link di condivisione"], ["account", "👤 Il mio account"]];
+  const tabs = [["members", "👥 Membri"], ["groups", "🏷 Gruppi"], ["rest", "🍽 Ristoranti"], ["tags", "🏷 Tag"], ["link", "🔗 Link"], ["custom", "🎨 Personalizza"], ["account", "👤 Account"]];
+  if (S.me.super_admin || S.groups.some(g => g.role === "admin")) tabs.splice(5, 0, ["excel", "📊 Excel"]);
   const { el, close } = modal(`<h3 style="margin-top:0;font-size:26px">Impostazioni</h3><div class="set" style="margin-top:20px"><div class="side">${tabs.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div><div id="sb"></div></div>`, "wide");
   const show = async k => {
     $$(".side button", el).forEach(b => b.classList.toggle("on", b.dataset.k === k));
@@ -1315,12 +1405,12 @@ function settingsModal(tab = "members") {
     if (k === "tags") {
       await reload(false);
       sb.innerHTML = `<h4>Tag · ${esc(S.G.group.name)}</h4>
-        ${isGuest() ? "" : '<form id="tagForm" class="row"><input class="inp" name="tag" placeholder="Nome del nuovo tag" maxlength="32" aria-label="Nome del nuovo tag" required><button class="btn" type="submit">+ Nuovo tag</button></form>'}
+        ${!isAdmin() ? '<p class="hint">Solo gli admin possono creare o eliminare i tag.</p>' : '<form id="tagForm" class="row"><input class="inp" name="tag" placeholder="Nome del nuovo tag" maxlength="32" aria-label="Nome del nuovo tag" required><button class="btn" type="submit">+ Nuovo tag</button></form>'}
         <div class="msg err" id="tagError" role="alert"></div><div id="tagList"></div>`;
       const draw = () => {
         $("#tagList", sb).innerHTML = cuisines().map(([tag, name]) => {
           const count = S.G.restaurants.filter(r => tagsOf(r).includes(tag)).length;
-          return `<div class="mrow"><span class="grow"><b>${esc(name)}</b> <span class="hint">${count} ristoranti</span></span>${isGuest() ? "" : `<button class="btn sm danger" data-tag="${esc(tag)}">Elimina</button>`}</div>`;
+          return `<div class="mrow"><span class="grow"><b>${esc(name)}</b> <span class="hint">${count} ristoranti</span></span>${!isAdmin() ? "" : `<button class="btn sm danger" data-tag="${esc(tag)}">Elimina</button>`}</div>`;
         }).join("") || '<p class="hint">Nessun tag disponibile.</p>';
         $$("[data-tag]", sb).forEach(button => button.onclick = () => {
           const tag = button.dataset.tag, count = S.G.restaurants.filter(r => tagsOf(r).includes(tag)).length;
@@ -1351,6 +1441,57 @@ function settingsModal(tab = "members") {
         } catch (x) { $("#tagError", sb).textContent = x.message; }
         finally { button.disabled = false; }
       };
+    }
+    if (k === "excel") {
+      sb.innerHTML = `<h4 style="display:flex;align-items:center;gap:8px">Lavora da Excel <button type="button" class="iconbtn sm" id="xinfo" title="Come funziona" aria-label="Come funziona">i</button></h4>
+        <div class="row" style="gap:10px"><a class="btn" href="/api/excel" download>⬇ Scarica Excel</a>
+        <label class="btn ghost" style="cursor:pointer">⬆ Carica Excel modificato<input type="file" id="xf" accept=".xlsx" hidden></label></div>
+        <div class="msg" id="xm" style="margin-top:14px;white-space:pre-line"></div>`;
+      $("#xinfo", sb).onclick = () => modal(`<h3>Come funziona</h3>
+        <p class="sub">Scarica il file: ha un foglio per Gruppi, Utenti, Membri, Tag, Ristoranti, Votazioni, Voti e un Riepilogo con le medie ponderate.
+        Modifica le colonne arancioni, poi ricarica il file: le modifiche vanno <b>direttamente nel database</b>.
+        ${S.me.super_admin ? "Come Super Admin vedi tutto il database." : "Vedi e modifichi solo i gruppi di cui sei admin."}</p>
+        <ul class="sub" style="margin:0 0 0 18px;padding:0"><li>riga senza ID = nuovo elemento</li><li>scrivi <b>x</b> nella colonna ELIMINA per cancellare</li><li>password vuota = non cambia</li><li>se c'è un errore non viene salvato niente</li></ul>`, "small");
+      $("#xf", sb).onchange = async e => {
+        const f = e.target.files[0]; if (!f) return;
+        const msg = $("#xm", sb); msg.classList.remove("err"); msg.textContent = "Caricamento…";
+        const fd = new FormData(); fd.append("file", f);
+        try {
+          const r = await fetch("/api/excel", { method: "POST", body: fd, credentials: "same-origin" });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error((j.errors || [j.error || "Errore"]).join("\n"));
+          const st = Object.entries(j.stats || {});
+          msg.textContent = st.length ? "✅ Salvato: " + st.map(([k, v]) => `${v} ${k}`).join(", ") : "Nessuna modifica trovata nel file.";
+          await refreshMe(); await reload();
+        } catch (x) { msg.classList.add("err"); msg.textContent = "Nessuna modifica salvata:\n" + x.message; }
+        e.target.value = "";
+      };
+    }
+    if (k === "custom") {
+      const draw = () => {
+        const p = prefs(), mode = p.mode || "light", accent = p.accent || ACCENTS[0][0];
+        const dark = document.documentElement.dataset.theme === "dark", bgKey = dark ? "bgDark" : "bg";
+        const list = dark ? BGS_DARK : BGS, bg = p[bgKey] || list[0][0];
+        sb.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center"><h4 style="margin:0">Personalizza</h4><button class="btn sm ghost" id="treset">Ripristina</button></div>
+          <label class="f">Modalità</label>
+          <div class="tmode" id="tmode">${[["light", "☀️ Chiara"], ["dark", "🌙 Scura"], ["auto", "🖥 Automatica"]].map(([k, l]) => `<button data-m="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
+          <label class="f">Colore principale</label>
+          <div class="swatches">${ACCENTS.map(([c, l]) => `<button class="swatch ${accent.toLowerCase() === c ? "on" : ""}" data-c="${c}" title="${l}" aria-label="${l}" style="background:${c}"></button>`).join("")}
+            <label class="custom-sw" title="Colore personalizzato"><input type="color" aria-label="Colore personalizzato" id="tcol" value="${esc(accent)}"></label></div>
+          <label class="f">Colore dello sfondo${dark ? " (modalità scura)" : ""}</label>
+          <div class="swatches">${list.map(([c, l]) => `<button class="swatch bgsw ${bg.toLowerCase() === c ? "on" : ""}" data-b="${c}" title="${l}" aria-label="${l}" style="background:${c}"></button>`).join("")}
+            <label class="custom-sw" title="Colore personalizzato"><input type="color" aria-label="Colore personalizzato" id="tbg" value="${esc(bg)}"></label></div>
+`;
+        $$("#tmode button", sb).forEach(b => b.onclick = () => { savePrefs({ mode: b.dataset.m }); draw(); });
+        $$(".bgsw", sb).forEach(b => b.onclick = () => { savePrefs({ [bgKey]: b.dataset.b === list[0][0] ? null : b.dataset.b }); draw(); });
+        $("#tbg", sb).oninput = e => savePrefs({ [bgKey]: e.target.value });
+        $("#tbg", sb).onchange = draw;
+        $$(".swatch[data-c]", sb).forEach(b => b.onclick = () => { savePrefs({ accent: b.dataset.c === ACCENTS[0][0] ? null : b.dataset.c }); draw(); });
+        $("#tcol", sb).oninput = e => savePrefs({ accent: e.target.value });
+        $("#tcol", sb).onchange = draw;
+        $("#treset", sb).onclick = () => { localStorage.removeItem("fcTheme"); applyTheme({}); draw(); };
+      };
+      draw();
     }
     if (k === "link") {
       const url = `${location.origin}/join/${S.G.group.code}`;

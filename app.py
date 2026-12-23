@@ -100,6 +100,10 @@ def init_db():
         c.execute("ALTER TABLE restaurants ADD COLUMN img_done INTEGER DEFAULT 0")
     if "avatar" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:
         c.execute("ALTER TABLE users ADD COLUMN avatar TEXT")
+    vcols = {r[1] for r in c.execute("PRAGMA table_info(votes)")}
+    for col in ("location", "service", "food"):  # criteri di voto: location, servizio, cibo (+ qualità/prezzo)
+        if col not in vcols:
+            c.execute(f"ALTER TABLE votes ADD COLUMN {col} REAL")
     if "description" not in {r[1] for r in c.execute("PRAGMA table_info(groups)")}:
         c.execute("ALTER TABLE groups ADD COLUMN description TEXT")
     for rid, name, city in c.execute("SELECT id,name,city FROM restaurants").fetchall():
@@ -191,13 +195,39 @@ def fetch_image(url):
     return None
 
 
+def google_search(query, near=None):
+    """Pagina dei risultati di Google Maps; near=(lat,lng) cerca attorno a quel punto."""
+    u = "https://www.google.com/search?tbm=map&hl=it&q=" + urllib.parse.quote(query)
+    if near:
+        u += "&pb=" + urllib.parse.quote(f"!4m12!1m3!1d150000!2d{near[1]}!3d{near[0]}!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!7i20!10b1")
+    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+def google_places(query, near=None):
+    """Locali trovati su Google Maps: nome, indirizzo, città e coordinate."""
+    out = []
+    try:
+        page = google_search(query, near)
+        found = list(re.finditer(r'\[null,null,(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\],"(0x[0-9a-f]+:0x[0-9a-f]+)",("(?:[^"\\]|\\.)*")', page))
+        for i, m in enumerate(found):
+            part = page[m.end():found[i + 1].start() if i + 1 < len(found) else len(page)]
+            full = re.search('"' + re.escape(m[4][1:-1]) + r', ((?:[^"\\]|\\.)*)"', part)
+            address = json.loads('"' + full[1] + '"') if full else ""
+            city = re.search(r"\b\d{5} (.+?)(?: [A-Z]{2})?(?:, Italia)?$", address)
+            p = dict(name=json.loads(m[4]), place=m[3], address=address, city=city[1] if city else "", lat=float(m[1]), lng=float(m[2]))
+            if p not in out:
+                out.append(p)
+    except Exception as e:
+        print("google_places:", e)
+    return out
+
+
 def google_place_image(query):
     """Cerca il locale su Google Maps (nome + città) e ne prende la foto."""
     try:
-        u = "https://www.google.com/search?tbm=map&hl=it&q=" + urllib.parse.quote(query)
-        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-        with urllib.request.urlopen(req, timeout=12) as r:
-            page = r.read().decode("utf-8", "ignore")
+        page = google_search(query)
         m = re.search(r"0x[0-9a-f]{6,16}:0x[0-9a-f]{6,16}", page)
         if m:
             return fetch_image("https://www.google.com/maps/place/x/data=!4m2!3m1!1s" + m.group(0))
@@ -211,8 +241,9 @@ def find_image(maps_url, tripadvisor=None, name=None, city=None):
             or (google_place_image(f"{name} {city or ''}".strip()) if name else None))
 
 
-def parse_maps_url(url):
-    """Estrae nome e coordinate da un link Google Maps (anche short link maps.app.goo.gl)."""
+def parse_maps_url(url, name="", near=None):
+    """Estrae nome e coordinate da un link Google Maps (anche short link maps.app.goo.gl).
+    name: testo scritto dall'utente, usato se il link non si può aprire."""
     out = {"name": None, "lat": None, "lng": None, "url": url}
     final, page = url, ""
     if urllib.parse.urlsplit(url).hostname in ("maps.app.goo.gl", "goo.gl", "share.google", "g.co"):
@@ -244,6 +275,18 @@ def parse_maps_url(url):
             hit = nominatim(label)
             if hit:
                 out.update(lat=hit[0], lng=hit[1], address=hit[2])
+    # PythonAnywhere gratuito blocca goo.gl: si cerca il locale per nome su google.com.
+    if out["lat"] is None and name:
+        found = google_places(name)
+        if len(found) == 1:
+            out.update(found[0], by_name=True)
+        else:  # OpenStreetMap: valido solo se la località trovata è scritta nel nome, per evitare omonimi
+            hit = nominatim(name)
+            places = [p.strip().lower() for p in hit[2].split(",")[1:]] if hit else []
+            if any(len(p) > 2 and re.search(r"\b" + re.escape(p) + r"\b", name.lower()) for p in places):
+                out.update(lat=hit[0], lng=hit[1], name=hit[2].split(",")[0].strip(), by_name=True)
+            elif near:  # più omonimi: sceglie l'utente tra quelli vicini al gruppo
+                out["choices"] = google_places(name, near)[:8]
     # I link condivisi da Maps spesso non espongono l'indirizzo nell'URL:
     # ricaviamo la città dalle coordinate, con un fallback sul testo della pagina.
     if out["lat"] is not None:
@@ -838,7 +881,22 @@ def cuisine_tags(b):
     return tags
 
 
+DEFAULT_TAGS = ("carne", "pesce", "pizza", "burger", "sushi", "etnico", "altro")
+
+
+def known_cuisines(gid):
+    hidden = {r["tag"] for r in rows("SELECT tag FROM hidden_cuisines WHERE group_id=?", gid)}
+    known = {t for t in DEFAULT_TAGS if t not in hidden}
+    known |= {r["tag"] for r in rows("SELECT tag FROM cuisine_catalog WHERE group_id=?", gid)}
+    for r in rows("SELECT tags FROM restaurants WHERE group_id=?", gid):
+        known |= set(filter(None, (r["tags"] or "").split(",")))
+    return known
+
+
 def saved_cuisines(gid, tags):
+    """Solo gli admin creano tag nuovi: i membri scelgono tra quelli esistenti."""
+    if g.role != "admin" and set(tags) - known_cuisines(gid):
+        raise PermissionError
     if not tags and not one("SELECT 1 FROM hidden_cuisines WHERE group_id=? AND tag='altro'", gid):
         return ["altro"]
     db().executemany("DELETE FROM hidden_cuisines WHERE group_id=? AND tag=?", [(gid, t) for t in tags])
@@ -847,10 +905,8 @@ def saved_cuisines(gid, tags):
 
 
 @app.post("/api/g/<int:gid>/cuisines")
-@group_access()
+@group_access(admin=True)
 def create_cuisine(gid):
-    if no_guest():
-        return no_guest()
     try:
         tag, = cuisine_tags({"tags": [body().get("tag")]})
     except ValueError:
@@ -861,10 +917,8 @@ def create_cuisine(gid):
 
 
 @app.delete("/api/g/<int:gid>/cuisines")
-@group_access()
+@group_access(admin=True)
 def delete_cuisine(gid):
-    if no_guest():
-        return no_guest()
     try:
         tag, = cuisine_tags({"tags": [body().get("tag")]})
     except ValueError:
@@ -892,10 +946,30 @@ def resolve():
     url = match[0].rstrip(".,;)") if match else ""
     if not re.match(r"^https?://(?:(?:maps\.app\.goo\.gl|goo\.gl|share\.google|g\.co|maps\.google\.(?:com|it))/|(?:www\.)?google\.(?:com|it)/maps(?:[/?]|$))", url, re.I):
         return err("Incolla un link valido di Google Maps")
-    info = parse_maps_url(url)
-    if info["lat"] is None:
-        return err("Non riesco a leggere la posizione da questo link: prova a copiarlo di nuovo da 'Condividi'")
-    return jsonify(info)
+    try:
+        near = tuple(float(x) for x in body().get("near") or ())
+        near = near if len(near) == 2 else None
+    except (TypeError, ValueError):
+        near = None
+    info = parse_maps_url(url, str(body().get("name") or "").strip()[:120], near)
+    return jsonify(info)  # senza coordinate il link resta comunque associabile
+
+
+def image_now(rid, place=None):
+    """Senza thread in background (PythonAnywhere) la foto si cerca subito."""
+    if os.environ.get("FOODCREW_NO_GEOCODER") != "1":
+        return
+    r = one("SELECT name,city,image,tripadvisor,maps_url FROM restaurants WHERE id=?", rid)
+    if r["image"]:
+        return
+    img = None
+    if re.fullmatch(r"0x[0-9a-f]+:0x[0-9a-f]+", str(place or "")):  # codice Google del locale scelto
+        link = "https://www.google.com/maps/place/x/data=!4m2!3m1!1s" + place
+        img = fetch_image(link) or fetch_image(link)  # ogni tanto Google non risponde al primo colpo
+    img = img or find_image(r["maps_url"], r["tripadvisor"], r["name"] if r["city"] else None, r["city"])
+    if img:
+        db().execute("UPDATE restaurants SET image=?,img_done=1 WHERE id=?", (img, rid))
+        db().commit()
 
 
 @app.post("/api/g/<int:gid>/restaurants")
@@ -918,12 +992,16 @@ def add_restaurant(gid):
         city = (b.get("city") or "").strip()
         gr = one("SELECT lat,lng FROM groups WHERE id=?", gid)
         near = (gr["lat"], gr["lng"])
-        r = nominatim(f"{name}, {city}" if city else name, near) or (nominatim(city, near) if city else None)
+        # con un link ma senza città la ricerca per solo nome darebbe un omonimo: meglio nessuna posizione
+        r = None if b.get("maps_url") and not city else nominatim(f"{name}, {city}" if city else name, near) or (nominatim(city, near) if city else None)
         if r:
             lat, lng = r[0], r[1]
             approx = 1
     img = b.get("image") if str(b.get("image") or "").startswith("https://") else None  # altrimenti la cerca il thread in background
-    tags = saved_cuisines(gid, tags)
+    try:
+        tags = saved_cuisines(gid, tags)
+    except PermissionError:
+        return err("Solo gli admin possono creare nuovi tag", 403)
     t = tags[0] if tags else ""
     cur = db().execute("""INSERT INTO restaurants(group_id,name,type,tags,city,lat,lng,maps_url,tripadvisor,proposed_by,geo_done,created,image,img_done)
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -931,6 +1009,7 @@ def add_restaurant(gid):
                         (b.get("tripadvisor") or "").strip() or None, g.user["name"], 1, now(), img, 1 if img else 0))
     db().execute("UPDATE restaurants SET approx=? WHERE id=?", (approx, cur.lastrowid))
     db().commit()
+    image_now(cur.lastrowid, b.get("place"))
     return jsonify(id=cur.lastrowid)
 
 
@@ -948,7 +1027,10 @@ def edit_restaurant(gid, rid):
             tags = cuisine_tags(b)
         except ValueError:
             return err("Tag non valido (massimo 32 caratteri)")
-        tags = saved_cuisines(gid, tags)
+        try:
+            tags = saved_cuisines(gid, tags)
+        except PermissionError:
+            return err("Solo gli admin possono creare nuovi tag", 403)
         db().execute("UPDATE restaurants SET type=?,tags=? WHERE id=?", (tags[0] if tags else "", ",".join(tags), rid))
     for k in ("name", "city", "tripadvisor", "maps_url", "lat", "lng"):
         if k in b:
@@ -968,6 +1050,8 @@ def edit_restaurant(gid, rid):
     elif "maps_url" in b or "tripadvisor" in b or "name" in b or "city" in b:
         db().execute("UPDATE restaurants SET img_done=0 WHERE id=?", (rid,))  # la ricerca in background riprova
     db().commit()
+    if "name" in b or "city" in b or "maps_url" in b or "tripadvisor" in b:
+        image_now(rid, b.get("place"))
     return jsonify(ok=True)
 
 
@@ -984,8 +1068,10 @@ def delete_restaurant(gid, rid):
 
 # ---------------------------------------------------------------- polls
 @app.post("/api/g/<int:gid>/polls")
-@group_access(admin=True)
+@group_access()
 def create_poll(gid):
+    if no_guest():
+        return no_guest()
     b = body()
     r = one("SELECT id FROM restaurants WHERE id=? AND group_id=?", b.get("restaurant_id"), gid)
     if not r:
@@ -1010,8 +1096,10 @@ def invite_candidates():
 
 
 @app.get("/api/g/<int:gid>/invite-options")
-@group_access(admin=True)
+@group_access()
 def invite_options(gid):
+    if no_guest():
+        return no_guest()
     groups, ungrouped = {}, []
     for row in invite_candidates():
         person = dict(id=row["id"], name=row["name"])
@@ -1043,8 +1131,10 @@ def _invite(gid, pid, uids):
 
 
 @app.post("/api/g/<int:gid>/polls/<int:pid>/invite")
-@group_access(admin=True)
+@group_access()
 def poll_invite(gid, pid):
+    if no_guest():
+        return no_guest()
     p = one("SELECT * FROM polls WHERE id=? AND group_id=?", pid, gid)
     if not p or not poll_open(p):
         return err("Votazione chiusa")
@@ -1104,10 +1194,13 @@ def clean_vote(b):
         if not lo <= v <= hi:
             raise ValueError(k)
         return v
-    v = dict(experience=num("experience", 0, 10), qp=num("qp", 0, 10), price=num("price", 0.5, 5),
-             price_pp=num("price_pp", 0, 10000), review=(b.get("review") or "").strip()[:2000] or None)
-    if v["experience"] is None:
-        raise ValueError("experience")
+    v = dict(location=num("location", 0, 10), service=num("service", 0, 10), food=num("food", 0, 10),
+             qp=num("qp", 0, 10), price=None, price_pp=num("price_pp", 0, 10000),
+             review=(b.get("review") or "").strip()[:2000] or None)
+    if None in (v["location"], v["service"], v["food"], v["qp"]):
+        raise ValueError("criteri")
+    # il voto che conta è la media dei quattro criteri
+    v["experience"] = round((v["location"] + v["service"] + v["food"] + v["qp"]) / 4, 2)
     return v
 
 
@@ -1118,13 +1211,14 @@ def save_vote(p, v, user_id=None, guest_name=None):
         ex = one("SELECT id FROM votes WHERE poll_id=? AND user_id IS NULL AND guest_name=? COLLATE NOCASE",
                  p["id"], guest_name)
     if ex:
-        db().execute("UPDATE votes SET experience=?,qp=?,price=?,price_pp=?,review=?,updated=? WHERE id=?",
-                     (v["experience"], v["qp"], v["price"], v["price_pp"], v["review"], now(), ex["id"]))
+        db().execute("""UPDATE votes SET experience=?,location=?,service=?,food=?,qp=?,price=?,price_pp=?,review=?,updated=?
+                        WHERE id=?""", (v["experience"], v["location"], v["service"], v["food"], v["qp"], v["price"],
+                                        v["price_pp"], v["review"], now(), ex["id"]))
     else:
-        db().execute("""INSERT INTO votes(group_id,restaurant_id,poll_id,user_id,guest_name,experience,qp,price,price_pp,review,created)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                     (p["group_id"], p["restaurant_id"], p["id"], user_id, guest_name, v["experience"], v["qp"],
-                      v["price"], v["price_pp"], v["review"], now()))
+        db().execute("""INSERT INTO votes(group_id,restaurant_id,poll_id,user_id,guest_name,experience,location,service,food,
+                        qp,price,price_pp,review,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (p["group_id"], p["restaurant_id"], p["id"], user_id, guest_name, v["experience"], v["location"],
+                      v["service"], v["food"], v["qp"], v["price"], v["price_pp"], v["review"], now()))
     db().commit()
 
 
@@ -1139,7 +1233,7 @@ def member_vote(gid, pid):
     try:
         v = clean_vote(body())
     except ValueError:
-        return err("Il voto esperienza è obbligatorio (0-10)")
+        return err("Dai un voto (0-10) a location, servizio, cibo e qualità/prezzo")
     save_vote(p, v, user_id=g.user["id"])
     finish_poll(gid, pid)
     return jsonify(ok=True, closed=bool(one("SELECT closed FROM polls WHERE id=?", pid)["closed"]))
@@ -1168,9 +1262,53 @@ def guest_vote(token):
     try:
         v = clean_vote(body())
     except ValueError:
-        return err("Il voto esperienza è obbligatorio (0-10)")
+        return err("Dai un voto (0-10) a location, servizio, cibo e qualità/prezzo")
     save_vote(p, v, guest_name=name[:40])
     return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- Excel (admin / Super Admin)
+def excel_scope():
+    """Gruppi gestibili: None = tutto (Super Admin), altrimenti i gruppi di cui si è admin."""
+    if g.user["super_admin"]:
+        return None
+    return [r["group_id"] for r in rows("SELECT group_id FROM memberships WHERE user_id=? AND role='admin'", g.user["id"])]
+
+
+@app.get("/api/excel")
+@login_required
+def excel_export():
+    import excel_sync
+    scope = excel_scope()
+    if scope == []:
+        return err("Solo admin e Super Admin", 403)
+    data = excel_sync.export_xlsx(db(), scope)
+    db().row_factory = sqlite3.Row
+    from flask import Response
+    return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=FoodCrew_{datetime.now():%Y-%m-%d}.xlsx"})
+
+
+@app.post("/api/excel")
+@login_required
+def excel_import():
+    import excel_sync
+    scope = excel_scope()
+    if scope == []:
+        return err("Solo admin e Super Admin", 403)
+    f = request.files.get("file")
+    if not f:
+        return err("Scegli il file Excel")
+    try:
+        stats, errors = excel_sync.import_xlsx(db(), f.read(), scope, g.user["name"])
+    except Exception as e:
+        db().rollback()
+        return err(f"File non leggibile: {e}")
+    finally:
+        db().row_factory = sqlite3.Row
+    if errors:
+        return jsonify(error="Nessuna modifica salvata. Correggi: " + " · ".join(errors[:8]), errors=errors), 400
+    return jsonify(ok=True, stats=stats)
 
 
 init_db()
